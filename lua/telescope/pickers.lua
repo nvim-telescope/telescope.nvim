@@ -1297,7 +1297,14 @@ function Picker:entry_adder(index, entry, _, insert)
     if display_highlights then
       self.highlighter:hi_display(row, prefix, display_highlights)
     end
-    self:update_prefix(entry, row)
+    -- update_prefix may swap in the selection caret, whose byte width can differ
+    -- from entry_prefix. Rebuild display from the prefix actually in the buffer
+    -- so the sorter's byte offsets land on the right columns. An empty caret is
+    -- truthy in Lua, so it is handled by this branch too.
+    local caret = self:update_prefix(entry, row)
+    if caret then
+      display = caret .. display:sub(#prefix + 1)
+    end
     self:highlight_one_row(self.results_bufnr, self:_get_prompt(), display, row)
   end
 
