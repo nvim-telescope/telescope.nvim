@@ -12,20 +12,22 @@ on:
   workflow_dispatch:
 
 jobs:
-  luacheck:
-    name: Luacheck
+  emmylua:
+    name: emmylua_check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Prepare
+      # only for the runtime files (`$VIMRUNTIME`) used as library
+      - name: Install Nvim
         run: |
-          sudo apt-get update
-          sudo apt-get install -y luarocks
-          sudo luarocks install luacheck
+          mkdir -p "$RUNNER_TEMP/nvim"
+          curl -sL --fail https://github.com/neovim/neovim/releases/download/stable/nvim-linux-x86_64.tar.gz \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/nvim"
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
 
       - name: Lint
-        run: luacheck lua/telescope
+        run: make lint
 
   stylua:
     name: stylua
