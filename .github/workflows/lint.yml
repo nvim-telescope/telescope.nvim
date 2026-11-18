@@ -18,14 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # only for the runtime files (`$VIMRUNTIME`) used as library
-      - name: Install Nvim
-        run: |
-          mkdir -p "$RUNNER_TEMP/nvim"
-          curl -sL --fail https://github.com/neovim/neovim/releases/download/stable/nvim-linux-x86_64.tar.gz \
-            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/nvim"
-          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
-
       - name: Lint
         run: make lint
 
