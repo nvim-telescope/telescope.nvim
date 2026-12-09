@@ -107,10 +107,17 @@ local handle_file_preview = function(filepath, bufnr, stat, opts)
       if not api.nvim_buf_is_valid(bufnr) then
         return
       end
-      local processed_data = putils.timed_split_lines(data, opts)
+      local content ---@type string|string[]?
+      if data:find("\r\n", 1, true) then
+        -- CRLF: strip the `\r` while splitting (faster than stripping and setting the string)
+        content = putils.timed_split_lines(data, opts)
+      elseif (uv.hrtime() - opts.start_time) / 1e6 <= (opts.preview.timeout or math.huge) then
+        -- setting the string is fast enough to not need the timeout (24 MB in ~50 ms)
+        content = opts.file_encoding and vim.iconv(data, opts.file_encoding, "utf8") or data
+      end
 
-      if processed_data then
-        local ok = pcall(api.nvim_buf_set_lines, bufnr, 0, -1, false, processed_data)
+      if content then
+        local ok = pcall(api.nvim_buf_set_lines, bufnr, 0, -1, false, content)
         if not ok then
           return
         end
