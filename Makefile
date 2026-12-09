@@ -4,8 +4,7 @@ DOCGEN_TAG := v1.1.0
 
 NVIM ?= nvim
 TEST_FILE ?= tests/automated
-# TODO: v0.13.0 once released
-NVIM_TEST_VERSION := nightly
+NVIM_TEST_VERSION := v0.13.0
 TEST_DEPS := $(DEPDIR)/neovim/$(NVIM_TEST_VERSION)
 TEST_URL := https://raw.githubusercontent.com/neovim/neovim/$(NVIM_TEST_VERSION)/test
 
