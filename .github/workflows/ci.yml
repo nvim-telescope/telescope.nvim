@@ -31,10 +31,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: ${{ matrix.rev }}
+      - name: Install Nvim
+        shell: bash
+        run: |
+          case $RUNNER_OS in
+            Linux) archive=nvim-linux-x86_64.tar.gz ;;
+            macOS) archive=nvim-macos-arm64.tar.gz ;;
+            Windows) archive=nvim-win64.zip ;;
+          esac
+          curl -sL --fail -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/neovim/neovim/releases/download/${{ matrix.rev }}/$archive"
+          mkdir -p "$RUNNER_TEMP/nvim"
+          # Windows' own tar (bsdtar) reads zip files
+          tar=tar
+          [ "$RUNNER_OS" = Windows ] && tar="$SYSTEMROOT/System32/tar.exe"
+          "$tar" -xf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/nvim"
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
 
       - name: Prepare
         run: |
