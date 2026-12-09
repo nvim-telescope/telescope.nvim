@@ -726,15 +726,17 @@ previewers.git_branch_log = defaulter(function(opts)
         entry.value,
       }, opts)
 
+      -- job_maker leaves a buffer that already shows this entry as it is
+      local cached = self.state.bufname == entry.value
       putils.job_maker(cmd, self.state.bufnr, {
         value = entry.value,
         bufname = self.state.bufname,
         cwd = opts.cwd,
-        callback = function(bufnr, content)
-          if not content then
+        callback = function(bufnr)
+          if cached then
             return
           end
-          highlight_buffer(bufnr, content)
+          highlight_buffer(bufnr, api.nvim_buf_get_lines(bufnr, 0, -1, false))
         end,
       })
     end,
@@ -871,18 +873,22 @@ previewers.git_commit_message = defaulter(function(opts)
     define_preview = function(self, entry)
       local cmd = git_command({ "--no-pager", "log", "-n 1", entry.value }, opts)
 
+      -- job_maker leaves a buffer that already shows this entry as it is
+      local cached = self.state.bufname == entry.value
       putils.job_maker(cmd, self.state.bufnr, {
         value = entry.value,
         bufname = self.state.bufname,
         cwd = opts.cwd,
-        callback = function(bufnr, content)
-          if not content then
+        callback = function(bufnr)
+          if cached then
             return
           end
+          local content = api.nvim_buf_get_lines(bufnr, 0, #hl_map, false)
           for k, v in ipairs(hl_map) do
-            local _, s = content[k]:find "%s"
-            if s then
-              hl.range(bufnr, ns_previewer, v, { k - 1, s }, { k - 1, #content[k] })
+            local line = content[k]
+            local _, s = (line or ""):find "%s"
+            if line and s then
+              hl.range(bufnr, ns_previewer, v, { k - 1, s }, { k - 1, #line })
             end
           end
         end,
