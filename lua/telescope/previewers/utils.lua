@@ -31,14 +31,19 @@ M.job_maker = function(cmd, bufnr, opts)
         if stdout:find("\b", 1, true) then
           stdout = stdout:gsub("[^\128-\191][\128-\191]*\b", "")
         end
-        local lines = utils.output_lines(stdout)
+        if stdout:find("\r", 1, true) then
+          stdout = stdout:gsub("\r", "")
+        end
+        -- set as a string (split by Nvim, without a trailing empty line)
         if opts.mode == "append" then
-          api.nvim_buf_set_lines(bufnr, -1, -1, false, lines)
+          if stdout ~= "" then
+            api.nvim_buf_set_lines(bufnr, -1, -1, false, stdout)
+          end
         elseif opts.mode == "insert" then
-          api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+          api.nvim_buf_set_lines(bufnr, 0, -1, false, stdout)
         end
         if opts.callback then
-          opts.callback(bufnr, lines)
+          opts.callback(bufnr)
         end
       end)
     )
