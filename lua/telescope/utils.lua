@@ -677,6 +677,16 @@ utils.edit_file = function(command, filename)
   api.nvim_cmd(cmd, {})
 end
 
+-- The absolute path of the file of the Lua module `name`, found like `require` does: on 'runtimepath',
+-- then on `package.path`.
+utils.__module_path = function(name)
+  local base = "lua/" .. name:gsub("%.", "/")
+  local path = api.nvim_get_runtime_file(base .. ".lua", false)[1]
+    or api.nvim_get_runtime_file(base .. "/init.lua", false)[1]
+    or package.searchpath(name, package.path)
+  return path and vim.fs.abspath(path)
+end
+
 utils.__git_command = function(args, opts)
   opts = opts or {}
 
