@@ -1298,6 +1298,8 @@ function make_entry.gen_from_commands(opts)
     return make_entry.set_default_entry_mt({
       name = entry.name,
       bang = entry.bang,
+      bar = entry.bar,
+      register = entry.register,
       nargs = entry.nargs,
       complete = entry.complete,
       definition = entry.definition,

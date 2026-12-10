@@ -106,12 +106,15 @@ describe("builtin.commands", function()
     end)
   end)
 
-  it("shows commands with Lua completion", function()
+  it("shows command attributes and Lua completion", function()
     exec_lua(function()
       local h = require("tests.picker_helpers")
       local assert = require("test.assert")
       vim.api.nvim_create_user_command("TstLuaCmp", "", {
         nargs = 1,
+        bang = true,
+        bar = true,
+        register = true,
         complete = function()
           return {}
         end,
@@ -119,7 +122,7 @@ describe("builtin.commands", function()
       local picker = h.picker("commands")
       h.type(picker, "TstLuaCmp")
       vim.api.nvim_del_user_command("TstLuaCmp")
-      assert(h.best_result(picker):find("TstLuaCmp.*▏lua "))
+      assert(h.best_result(picker):find('TstLuaCmp.*▏!|"%s*▏1%s*▏lua '))
     end)
   end)
 end)
