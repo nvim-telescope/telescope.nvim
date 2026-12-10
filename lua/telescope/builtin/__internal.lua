@@ -804,11 +804,11 @@ end
 
 ---@param opts telescope.builtin.reload.opts: options to pass to the picker
 internal.reloader = function(opts)
-  -- only reloadable modules: Lua tables found on `package.path`, without a leading `_`
+  -- only reloadable modules: Lua tables loaded from a file, without a leading `_`
   local package_list = vim.tbl_filter(function(module_name)
     return type(require(module_name)) == "table"
       and module_name:sub(1, 1) ~= "_"
-      and package.searchpath(module_name, package.path) ~= nil
+      and utils.__module_path(module_name) ~= nil
   end, vim.tbl_keys(package.loaded))
 
   local column_len = 0

@@ -716,8 +716,8 @@ function make_entry.gen_from_packages(opts)
   opts = opts or {}
 
   local make_display = function(module_name)
-    local p_path = package.searchpath(module_name, package.path) or ""
-    local display = string.format("%-" .. opts.column_len .. "s : %s", module_name, fn.fnamemodify(p_path, ":~:."))
+    local p_path = utils.__module_path(module_name) or ""
+    local display = string.format("%-" .. opts.column_len .. "s : %s", module_name, utils.display_path(p_path))
 
     return display
   end
