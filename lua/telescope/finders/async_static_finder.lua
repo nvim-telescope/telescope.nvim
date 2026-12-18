@@ -1,6 +1,6 @@
-local scheduler = require("plenary.async").util.scheduler
+local _async = require("telescope._async")
 
-local make_entry = require "telescope.make_entry"
+local make_entry = require("telescope.make_entry")
 
 return function(opts)
   local input_results
@@ -22,23 +22,19 @@ return function(opts)
     end
   end
 
+  ---@async
+  local function find(_, _, process_result, process_complete)
+    _async.process_list(results, #results, process_result)
+    process_complete()
+  end
+
   return setmetatable({
     results = results,
     entry_maker = entry_maker,
+    -- results don't depend on the prompt (allows narrowing, see `Picker:_narrowed_candidates`)
+    prompt_independent = true,
     close = function() end,
   }, {
-    __call = function(_, _, process_result, process_complete)
-      for i, v in ipairs(results) do
-        if process_result(v) then
-          break
-        end
-
-        if i % 1000 == 0 then
-          scheduler()
-        end
-      end
-
-      process_complete()
-    end,
+    __call = find,
   })
 end

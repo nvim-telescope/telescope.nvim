@@ -17,7 +17,6 @@ description = {
 
 dependencies = {
   'lua == 5.1',
-  'plenary.nvim',
 }
 
 source = {
@@ -31,6 +30,5 @@ build = {
     'ftplugin',
     'plugin',
     'scripts',
-    'data',
   }
 }

@@ -1,4 +1,1 @@
-return require("plenary.log").new {
-  plugin = "telescope",
-  level = "info",
-}
+return vim.log.new({ name = "telescope", level = vim.log.levels.INFO })

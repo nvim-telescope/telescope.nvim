@@ -113,8 +113,8 @@
 ---           print "You typed <C-r>"
 ---         end, { desc = "desc for which key"})
 ---
----         -- needs to return true if you want to map default_mappings and
----         -- false if not
+---         -- needs to return true if you want to map the default mappings and
+---         -- `defaults.mappings` as well, and false if not
 ---         return true
 ---       end,
 ---     }
@@ -122,8 +122,8 @@
 
 local api = vim.api
 
-local actions = require "telescope.actions"
-local config = require "telescope.config"
+local actions = require("telescope.actions")
+local config = require("telescope.config")
 
 local mappings = {}
 
@@ -248,8 +248,8 @@ local get_desc_for_keyfunc = function(key_func, opts)
     end
     return "telescope|" .. name
   elseif type(key_func) == "function" then
-    local info = debug.getinfo(key_func)
-    return "telescopej|" .. vim.json.encode { source = info.source, linedefined = info.linedefined }
+    local info = debug.getinfo(key_func) --[[@as debuglib.DebugInfo]]
+    return "telescopej|" .. vim.json.encode({ source = info.source, linedefined = info.linedefined })
   end
 end
 
@@ -304,7 +304,10 @@ local extract_keymap_opts = function(key_func)
 end
 
 mappings.apply_keymap = function(prompt_bufnr, attach_mappings, buffer_keymap)
-  local applied_mappings = { n = {}, i = {} }
+  -- mode -> lhs (with replaced termcodes) -> true
+  local applied_mappings = vim.defaulttable(function()
+    return {}
+  end)
 
   local map = function(modes, key_bind, key_func, opts)
     if type(modes) == "string" then
@@ -313,7 +316,7 @@ mappings.apply_keymap = function(prompt_bufnr, attach_mappings, buffer_keymap)
 
     for _, mode in pairs(modes) do
       mode = string.lower(mode)
-      local key_bind_internal = api.nvim_replace_termcodes(key_bind, true, true, true)
+      local key_bind_internal = vim.keycode(key_bind)
       applied_mappings[mode][key_bind_internal] = true
 
       telescope_map(prompt_bufnr, mode, key_bind, key_func, opts)
@@ -335,30 +338,23 @@ mappings.apply_keymap = function(prompt_bufnr, attach_mappings, buffer_keymap)
     end
   end
 
-  for mode, mode_map in pairs(buffer_keymap or {}) do
-    mode = string.lower(mode)
-
-    for key_bind, key_func in pairs(mode_map) do
-      local key_bind_internal = api.nvim_replace_termcodes(key_bind, true, true, true)
-      if not applied_mappings[mode][key_bind_internal] then
-        applied_mappings[mode][key_bind_internal] = true
-        telescope_map(prompt_bufnr, mode, key_bind, key_func, extract_keymap_opts(key_func))
+  -- map the keys of `keymap` that aren't mapped yet
+  local function map_unmapped(keymap)
+    for mode, mode_map in pairs(keymap or {}) do
+      mode = string.lower(mode)
+      for key_bind, key_func in pairs(mode_map) do
+        local key_bind_internal = vim.keycode(key_bind)
+        if not applied_mappings[mode][key_bind_internal] then
+          applied_mappings[mode][key_bind_internal] = true
+          telescope_map(prompt_bufnr, mode, key_bind, key_func, extract_keymap_opts(key_func))
+        end
       end
     end
   end
 
+  map_unmapped(buffer_keymap)
   -- TODO: Probably should not overwrite any keymaps
-  for mode, mode_map in pairs(mappings.default_mappings) do
-    mode = string.lower(mode)
-
-    for key_bind, key_func in pairs(mode_map) do
-      local key_bind_internal = api.nvim_replace_termcodes(key_bind, true, true, true)
-      if not applied_mappings[mode][key_bind_internal] then
-        applied_mappings[mode][key_bind_internal] = true
-        telescope_map(prompt_bufnr, mode, key_bind, key_func, extract_keymap_opts(key_func))
-      end
-    end
-  end
+  map_unmapped(mappings.default_mappings)
 end
 
 return mappings

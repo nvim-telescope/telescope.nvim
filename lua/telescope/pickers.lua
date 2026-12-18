@@ -1,135 +1,109 @@
-require "telescope"
+require("telescope")
 
+local fn = vim.fn
 local api = vim.api
 
-local async = require "plenary.async"
-local await_schedule = async.util.scheduler
-local channel = require("plenary.async.control").channel
-local popup = require "plenary.popup"
+local _async = require("telescope._async")
+local ui = require("telescope.pickers.ui")
 
-local actions = require "telescope.actions"
-local config = require "telescope.config"
-local debounce = require "telescope.debounce"
-local log = require "telescope.log"
-local mappings = require "telescope.mappings"
-local state = require "telescope.state"
-local utils = require "telescope.utils"
+local actions = require("telescope.actions")
+local config = require("telescope.config")
+local debounce = require("telescope.debounce")
+local log = require("telescope.log")
+local mappings = require("telescope.mappings")
+local state = require("telescope.state")
+local utils = require("telescope.utils")
 
-local entry_display = require "telescope.pickers.entry_display"
-local p_highlighter = require "telescope.pickers.highlights"
-local p_scroller = require "telescope.pickers.scroller"
-local p_window = require "telescope.pickers.window"
-local Layout = require "telescope.pickers.layout"
+local entry_display = require("telescope.pickers.entry_display")
+local p_highlighter = require("telescope.pickers.highlights")
+local p_scroller = require("telescope.pickers.scroller")
+local p_window = require("telescope.pickers.window")
+local Layout = require("telescope.pickers.layout")
 
-local EntryManager = require "telescope.entry_manager"
-local MultiSelect = require "telescope.pickers.multi"
+local EntryManager = require("telescope.entry_manager")
+local MultiSelect = require("telescope.pickers.multi")
 
-local truncate = require("plenary.strings").truncate
-local strdisplaywidth = require("plenary.strings").strdisplaywidth
+local ns_telescope_matching = api.nvim_create_namespace("telescope_matching")
+local ns_telescope_prompt = api.nvim_create_namespace("telescope_prompt")
+local ns_telescope_prompt_prefix = api.nvim_create_namespace("telescope_prompt_prefix")
 
-local ns_telescope_matching = api.nvim_create_namespace "telescope_matching"
-local ns_telescope_prompt = api.nvim_create_namespace "telescope_prompt"
-local ns_telescope_prompt_prefix = api.nvim_create_namespace "telescope_prompt_prefix"
+-- while results come in, draw them at most this often (ms)
+local DRAW_INTERVAL = 50
 
+-- preallocating table constructor (LuaJIT), for the narrowing match lists
+local ok_new_tab, new_tab = pcall(require, "table.new")
+if not ok_new_tab then
+  new_tab = function()
+    return {}
+  end
+end
+---@cast new_tab fun(narray: integer, nhash: integer): table
+
+-- Window options produced by layout strategies and passed to `telescope.pickers.ui`.
 ---@class telescope_popup_options
----@field border table<1|2|3|4, integer>
----@field borderchars table<1|2|3|4|5|6|7|8, string>
----@field borderhighlight string
----@field col integer
----@field enter boolean
----@field height integer
----@field highlight string
----@field line integer
----@field minheight integer
----@field title integer
----@field titlehighlight integer
+---@field line integer: 1-based screen row of the content (0 or nil: centered)
+---@field col integer: 1-based screen column of the content (0 or nil: centered)
 ---@field width integer
+---@field height integer
+---@field minheight integer|nil
+---@field border boolean|table<1|2|3|4, integer>|nil: thickness above, right, below, left
+---@field borderchars table<integer, string>|nil: top, right, bottom, left, topleft, topright, botright, botleft
+---@field title string|{ pos: "NW"|"N"|"NE"|"SW"|"S"|"SE", text: string }[]|nil
+---@field highlight string|nil
+---@field borderhighlight string|nil
+---@field titlehighlight string|nil
+---@field enter boolean|nil: enter the window (default true)
+---@field focusable boolean|nil
+---@field zindex integer|nil
 
--- Create three windows:
--- 1. Prompt window
--- 2. Options window
--- 3. Preview window
+-- Create three windows: prompt, results and (optionally) preview.
 --
 ---@param picker Picker
 local function default_create_layout(picker)
-  local function make_border(border)
-    if not border then
-      return nil
-    end
-    border.winid = border.win_id
-    return border
+  -- Joined layouts let the prompt's border overlap those of the results and preview windows, whose
+  -- border characters (e.g. `├`, `┤`) must stay visible, also after the prompt (on top once entered)
+  -- gets focus again: hence the different `zindex`.
+  local roles = {
+    results = { focusable = true, zindex = 52, hl = "TelescopeResults" },
+    preview = { focusable = true, zindex = 51, hl = "TelescopePreview" },
+    prompt = { focusable = false, zindex = 50, hl = "TelescopePrompt" },
+  }
+
+  local function window_options()
+    local line_count = vim.o.lines - vim.o.cmdheight - (vim.o.laststatus ~= 0 and 1 or 0)
+    return picker:get_window_options(vim.o.columns, line_count)
   end
 
-  local layout = Layout {
+  ---@param self TelescopeLayout
+  local function create_window(self, name, opts)
+    local role = roles[name]
+    opts.focusable = role.focusable
+    opts.zindex = role.zindex
+    opts.highlight = role.hl .. "Normal"
+    opts.borderhighlight = role.hl .. "Border"
+    opts.titlehighlight = role.hl .. "Title"
+    local win, border = picker:_create_window(nil, opts)
+    self[name] = Layout.Window({ winid = win, bufnr = api.nvim_win_get_buf(win), border = border })
+    return win
+  end
+
+  local layout = Layout({
     picker = picker,
     ---@param self TelescopeLayout
     mount = function(self)
-      local line_count = vim.o.lines - vim.o.cmdheight
-      if vim.o.laststatus ~= 0 then
-        line_count = line_count - 1
+      local popup_opts = window_options()
+      -- the prompt comes last: it is entered
+      for _, name in ipairs({ "results", "preview", "prompt" }) do
+        if popup_opts[name] then
+          create_window(self, name, popup_opts[name])
+        end
       end
-
-      local popup_opts = picker:get_window_options(vim.o.columns, line_count)
-
-      -- `popup.nvim` massaging so people don't have to remember minheight shenanigans
-      popup_opts.results.focusable = true
-      popup_opts.results.minheight = popup_opts.results.height
-      popup_opts.results.highlight = "TelescopeResultsNormal"
-      popup_opts.results.borderhighlight = "TelescopeResultsBorder"
-      popup_opts.results.titlehighlight = "TelescopeResultsTitle"
-      popup_opts.prompt.minheight = popup_opts.prompt.height
-      popup_opts.prompt.highlight = "TelescopePromptNormal"
-      popup_opts.prompt.borderhighlight = "TelescopePromptBorder"
-      popup_opts.prompt.titlehighlight = "TelescopePromptTitle"
-
-      if popup_opts.preview then
-        popup_opts.preview.focusable = true
-        popup_opts.preview.minheight = popup_opts.preview.height
-        popup_opts.preview.highlight = "TelescopePreviewNormal"
-        popup_opts.preview.borderhighlight = "TelescopePreviewBorder"
-        popup_opts.preview.titlehighlight = "TelescopePreviewTitle"
-      end
-
-      local results_win, results_opts = picker:_create_window("", popup_opts.results)
-      local results_bufnr = api.nvim_win_get_buf(results_win)
-
-      self.results = Layout.Window {
-        winid = results_win,
-        bufnr = results_bufnr,
-        border = make_border(results_opts.border),
-      }
-
-      if popup_opts.preview then
-        local preview_win, preview_opts = picker:_create_window("", popup_opts.preview)
-        local preview_bufnr = api.nvim_win_get_buf(preview_win)
-
-        self.preview = Layout.Window {
-          winid = preview_win,
-          bufnr = preview_bufnr,
-          border = make_border(preview_opts.border),
-        }
-      end
-
-      local prompt_win, prompt_opts = picker:_create_window("", popup_opts.prompt)
-      local prompt_bufnr = api.nvim_win_get_buf(prompt_win)
-
-      self.prompt = Layout.Window {
-        winid = prompt_win,
-        bufnr = prompt_bufnr,
-        border = make_border(prompt_opts.border),
-      }
     end,
     ---@param self TelescopeLayout
     unmount = function(self)
       utils.win_delete("results_win", self.results.winid, true, true)
       if self.preview then
         utils.win_delete("preview_win", self.preview.winid, true, true)
-      end
-
-      utils.win_delete("prompt_border_win", self.prompt.border.winid, true, true)
-      utils.win_delete("results_border_win", self.results.border.winid, true, true)
-      if self.preview then
-        utils.win_delete("preview_border_win", self.preview.border.winid, true, true)
       end
 
       -- we cant use win_delete. We first need to close and then delete the buffer
@@ -142,81 +116,28 @@ local function default_create_layout(picker)
     end,
     ---@param self TelescopeLayout
     update = function(self)
-      local line_count = vim.o.lines - vim.o.cmdheight
-      if vim.o.laststatus ~= 0 then
-        line_count = line_count - 1
-      end
-
-      local popup_opts = picker:get_window_options(vim.o.columns, line_count)
-      -- `popup.nvim` massaging so people don't have to remember minheight shenanigans
-      popup_opts.results.minheight = popup_opts.results.height
-      popup_opts.prompt.minheight = popup_opts.prompt.height
-      if popup_opts.preview then
-        popup_opts.preview.minheight = popup_opts.preview.height
-      end
-
-      local prompt_win = self.prompt.winid
-      local results_win = self.results.winid
+      local popup_opts = window_options()
       local preview_win = self.preview and self.preview.winid
-
-      local preview_opts
-      if popup_opts.preview then
-        if preview_win ~= nil then
-          -- Move all popups at the same time
-          popup.move(prompt_win, popup_opts.prompt)
-          popup.move(results_win, popup_opts.results)
-          popup.move(preview_win, popup_opts.preview)
-        else
-          popup_opts.preview.focusable = true
-          popup_opts.preview.highlight = "TelescopePreviewNormal"
-          popup_opts.preview.borderhighlight = "TelescopePreviewBorder"
-          popup_opts.preview.titlehighlight = "TelescopePreviewTitle"
-          local preview_bufnr = (self.preview and self.preview.bufnr ~= nil)
-              and api.nvim_buf_is_valid(self.preview.bufnr)
-              and self.preview.bufnr
-            or ""
-          preview_win, preview_opts = picker:_create_window(preview_bufnr, popup_opts.preview)
-          if preview_bufnr == "" then
-            preview_bufnr = api.nvim_win_get_buf(preview_win)
-          end
-          self.preview = Layout.Window {
-            winid = preview_win,
-            bufnr = preview_bufnr,
-            border = make_border(preview_opts.border),
-          }
-          if picker.previewer and picker.previewer.state and picker.previewer.state.winid then
-            picker.previewer.state.winid = preview_win
-          end
-
-          -- Move prompt and results after preview created
-          vim.defer_fn(function()
-            popup.move(prompt_win, popup_opts.prompt)
-            popup.move(results_win, popup_opts.results)
-          end, 0)
+      if popup_opts.preview and not preview_win then
+        preview_win = create_window(self, "preview", popup_opts.preview)
+        if picker.previewer and picker.previewer.state and picker.previewer.state.winid then
+          picker.previewer.state.winid = preview_win
         end
-      elseif preview_win ~= nil then
-        popup.move(prompt_win, popup_opts.prompt)
-        popup.move(results_win, popup_opts.results)
-
-        -- Remove preview after the prompt and results are moved
-        vim.defer_fn(function()
-          utils.win_delete("preview_win", preview_win, true)
-          utils.win_delete("preview_win", self.preview.border.winid, true)
-          self.preview = nil
-        end, 0)
-      else
-        popup.move(prompt_win, popup_opts.prompt)
-        popup.move(results_win, popup_opts.results)
+      elseif popup_opts.preview then
+        ui.move(preview_win --[[@as integer]], popup_opts.preview)
+      elseif preview_win then
+        utils.win_delete("preview_win", preview_win, true)
+        self.preview = nil
       end
+      ui.move(self.prompt.winid, popup_opts.prompt)
+      ui.move(self.results.winid, popup_opts.results)
     end,
-  }
+  })
 
   return layout
 end
 
 local pickers = {}
-
--- TODO: Add overscroll option for results buffer
 
 ---@class Picker
 --- Picker is the main UI that shows up to interact w/ your results.
@@ -229,47 +150,43 @@ function Picker:new(opts)
   opts = opts or {}
 
   if opts.layout_strategy and opts.get_window_options then
-    error "layout_strategy and get_window_options are not compatible keys"
+    error("layout_strategy and get_window_options are not compatible keys")
   end
 
-  if vim.fn.win_gettype() == "command" then
-    error "Can't open telescope from command-line window. See E11"
+  if fn.win_gettype() == "command" then
+    error("Can't open telescope from command-line window. See E11")
   end
 
   -- We need to clear at the beginning not on close because after close we can still have select:post
   -- etc ...
   require("telescope.actions.mt").clear_all()
-  -- TODO(conni2461): This seems like the better solution but it won't clear actions that were never mapped
-  -- for _, v in ipairs(keymap_store[prompt_bufnr]) do
-  --   pcall(v.clear)
-  -- end
 
-  local layout_strategy = utils.if_nil(opts.layout_strategy, config.values.layout_strategy)
+  local layout_strategy = vim.nonnil(opts.layout_strategy, config.values.layout_strategy)
   local winblend =
-    utils.if_nil(opts.winblend, type(opts.window) == "table" and opts.window.winblend or config.values.winblend)
+    vim.nonnil(opts.winblend, type(opts.window) == "table" and opts.window.winblend or config.values.winblend)
   if type(winblend) == "function" then
     winblend = winblend()
   end
 
   local obj = setmetatable({
-    prompt_title = utils.if_nil(opts.prompt_title, config.values.prompt_title),
-    results_title = utils.if_nil(opts.results_title, config.values.results_title),
+    prompt_title = vim.nonnil(opts.prompt_title, config.values.prompt_title),
+    results_title = vim.nonnil(opts.results_title, config.values.results_title),
     -- either whats passed in by the user or whats defined by the previewer
     preview_title = opts.preview_title,
 
-    prompt_prefix = utils.if_nil(opts.prompt_prefix, config.values.prompt_prefix),
-    wrap_results = utils.if_nil(opts.wrap_results, config.values.wrap_results),
-    selection_caret = utils.if_nil(opts.selection_caret, config.values.selection_caret),
-    entry_prefix = utils.if_nil(opts.entry_prefix, config.values.entry_prefix),
-    multi_icon = utils.if_nil(opts.multi_icon, config.values.multi_icon),
+    prompt_prefix = vim.nonnil(opts.prompt_prefix, config.values.prompt_prefix),
+    wrap_results = vim.nonnil(opts.wrap_results, config.values.wrap_results),
+    selection_caret = vim.nonnil(opts.selection_caret, config.values.selection_caret),
+    entry_prefix = vim.nonnil(opts.entry_prefix, config.values.entry_prefix),
+    multi_icon = vim.nonnil(opts.multi_icon, config.values.multi_icon),
 
-    initial_mode = utils.if_nil(opts.initial_mode, config.values.initial_mode),
+    initial_mode = vim.nonnil(opts.initial_mode, config.values.initial_mode),
     _original_mode = api.nvim_get_mode().mode,
-    debounce = utils.if_nil(tonumber(opts.debounce), nil),
+    debounce = opts.debounce,
 
     _finder_attached = true,
     default_text = opts.default_text,
-    get_status_text = utils.if_nil(opts.get_status_text, config.values.get_status_text),
+    get_status_text = vim.nonnil(opts.get_status_text, config.values.get_status_text),
     _on_input_filter_cb = opts.on_input_filter_cb or function() end,
 
     finder = assert(opts.finder, "Finder is required."),
@@ -280,40 +197,40 @@ function Picker:new(opts)
 
     default_selection_index = opts.default_selection_index,
 
-    get_selection_window = utils.if_nil(opts.get_selection_window, config.values.get_selection_window),
+    get_selection_window = vim.nonnil(opts.get_selection_window, config.values.get_selection_window),
 
     cwd = opts.cwd,
 
-    _find_id = 0,
     _completion_callbacks = type(opts._completion_callbacks) == "table" and opts._completion_callbacks or {},
     manager = (type(opts.manager) == "table" and getmetatable(opts.manager) == EntryManager) and opts.manager,
     _multi = (type(opts._multi) == "table" and getmetatable(opts._multi) == getmetatable(MultiSelect:new()))
         and opts._multi
       or MultiSelect:new(),
 
-    track = utils.if_nil(opts.track, false),
+    track = vim.nonnil(opts.track, false),
     stats = {},
 
     attach_mappings = opts.attach_mappings,
-    file_ignore_patterns = utils.if_nil(opts.file_ignore_patterns, config.values.file_ignore_patterns),
+    on_close = opts.on_close,
+    file_ignore_patterns = vim.nonnil(opts.file_ignore_patterns, config.values.file_ignore_patterns),
 
-    scroll_strategy = utils.if_nil(opts.scroll_strategy, config.values.scroll_strategy),
-    sorting_strategy = utils.if_nil(opts.sorting_strategy, config.values.sorting_strategy),
-    tiebreak = utils.if_nil(opts.tiebreak, config.values.tiebreak),
-    selection_strategy = utils.if_nil(opts.selection_strategy, config.values.selection_strategy),
+    scroll_strategy = vim.nonnil(opts.scroll_strategy, config.values.scroll_strategy),
+    sorting_strategy = vim.nonnil(opts.sorting_strategy, config.values.sorting_strategy),
+    tiebreak = vim.nonnil(opts.tiebreak, config.values.tiebreak),
+    selection_strategy = vim.nonnil(opts.selection_strategy, config.values.selection_strategy),
 
-    push_cursor_on_edit = utils.if_nil(opts.push_cursor_on_edit, false),
-    push_tagstack_on_edit = utils.if_nil(opts.push_tagstack_on_edit, false),
+    push_cursor_on_edit = vim.nonnil(opts.push_cursor_on_edit, false),
+    push_tagstack_on_edit = vim.nonnil(opts.push_tagstack_on_edit, false),
 
     layout_strategy = layout_strategy,
     layout_config = config.smarter_depth_2_extend(opts.layout_config or {}, config.values.layout_config or {}),
 
-    __cycle_layout_list = utils.if_nil(opts.cycle_layout_list, config.values.cycle_layout_list),
+    __cycle_layout_list = vim.nonnil(opts.cycle_layout_list, config.values.cycle_layout_list),
 
     window = {
       winblend = winblend,
-      border = utils.if_nil(opts.border, type(opts.window) == "table" and opts.window.border or config.values.border),
-      borderchars = utils.if_nil(
+      border = vim.nonnil(opts.border, type(opts.window) == "table" and opts.window.border or config.values.border),
+      borderchars = vim.nonnil(
         opts.borderchars,
         type(opts.window) == "table" and opts.window.borderchars or config.values.borderchars
       ),
@@ -321,10 +238,10 @@ function Picker:new(opts)
 
     cache_picker = config.resolve_table_opts(opts.cache_picker, vim.deepcopy(config.values.cache_picker)),
 
-    __scrolling_limit = tonumber(utils.if_nil(opts.temp__scrolling_limit, 250)),
+    __scrolling_limit = vim.nonnil(opts.temp__scrolling_limit, 250),
 
-    __locations_input = utils.if_nil(opts.__locations_input, false),
-  }, self)
+    __locations_input = vim.nonnil(opts.__locations_input, false),
+  }, self) --[[@as Picker]]
 
   obj.create_layout = opts.create_layout or config.values.create_layout or default_create_layout
   obj.get_window_options = opts.get_window_options or p_window.get_window_options
@@ -333,7 +250,7 @@ function Picker:new(opts)
     if obj.all_previewers[1] == nil then
       obj.all_previewers = { obj.all_previewers }
     end
-    obj.previewer = obj.all_previewers[obj.current_previewer_index]
+    obj.previewer = obj.all_previewers[obj.current_previewer_index] --[[@as table]]
     if
       obj.preview_title == nil
       or #obj.all_previewers > 1
@@ -349,13 +266,12 @@ function Picker:new(opts)
 
   local __hide_previewer = opts.__hide_previewer
   if __hide_previewer then
-    obj.hidden_previewer = obj.previewer
+    obj.hidden_previewer = obj.previewer --[[@as table|false]]
     obj.previewer = nil
   else
     obj.hidden_previewer = nil
   end
 
-  -- TODO: It's annoying that this is create and everything else is "new"
   obj.scroller = p_scroller.create(obj.scroll_strategy, obj.sorting_strategy)
 
   obj.highlighter = p_highlighter.new(obj)
@@ -371,8 +287,8 @@ end
 
 --- Take an index and get a row.
 ---@note: Rows are 0-indexed, and `index` is 1 indexed (table index)
----@param index number: the index in line_manager
----@return number: the row for the picker to display in
+---@param index integer: the index in line_manager
+---@return integer: the row for the picker to display in
 function Picker:get_row(index)
   if self.sorting_strategy == "ascending" then
     return index - 1
@@ -383,8 +299,8 @@ end
 
 --- Take a row and get an index
 ---@note: Rows are 0-indexed, and `index` is 1 indexed (table index)
----@param row number: The row being displayed
----@return number: The index in line_manager
+---@param row integer: The row being displayed
+---@return integer: The index in line_manager
 function Picker:get_index(row)
   if self.sorting_strategy == "ascending" then
     return row + 1
@@ -394,7 +310,7 @@ function Picker:get_index(row)
 end
 
 --- Get the row number of the "best" entry
----@return number: the number of the "reset" row
+---@return integer: the number of the "reset" row
 function Picker:get_reset_row()
   if self.sorting_strategy == "ascending" then
     return 0
@@ -413,10 +329,10 @@ end
 
 --- Clear rows that are after the final remaining entry
 ---@note: useful when number of remaining results is narrowed down
----@param results_bufnr number: the buffer number of the results buffer
+---@param results_bufnr integer: the buffer number of the results buffer
 function Picker:clear_extra_rows(results_bufnr)
   if self:is_done() then
-    log.trace "Not clearing due to being already complete"
+    log.trace("Not clearing due to being already complete")
     return
   end
 
@@ -448,10 +364,10 @@ function Picker:clear_extra_rows(results_bufnr)
 end
 
 --- Highlight the entry corresponding to the given row
----@param results_bufnr number: the buffer number of the results buffer
----@param prompt table: table with information about the prompt buffer
+---@param results_bufnr integer: the buffer number of the results buffer
+---@param prompt string: the prompt
 ---@param display string: the text corresponding to the given row
----@param row number: the number of the chosen row
+---@param row integer: the number of the chosen row
 function Picker:highlight_one_row(results_bufnr, prompt, display, row)
   if not self.sorter.highlighter then
     return
@@ -471,12 +387,16 @@ function Picker:highlight_one_row(results_bufnr, prompt, display, row)
         start = hl
         finish = hl
       else
-        error "Invalid higlighter fn"
+        error("Invalid higlighter fn")
       end
 
-      self:_increment "highlights"
-
-      vim.hl.range(results_bufnr, ns_telescope_matching, highlight, { row, start - 1 }, { row, finish })
+      -- extmark instead of `vim.hl.range()`, which is much slower (runs for every displayed row)
+      api.nvim_buf_set_extmark(results_bufnr, ns_telescope_matching, row, start - 1, {
+        end_col = finish,
+        hl_group = highlight,
+        priority = vim.hl.priorities.user,
+        strict = false,
+      })
     end
   end
 
@@ -485,7 +405,7 @@ function Picker:highlight_one_row(results_bufnr, prompt, display, row)
 end
 
 --- Check if the given row number can be selected
----@param row number: the number of the chosen row in the results buffer
+---@param row integer: the number of the chosen row in the results buffer
 ---@return boolean
 function Picker:can_select_row(row)
   if self.sorting_strategy == "ascending" then
@@ -495,27 +415,15 @@ function Picker:can_select_row(row)
   end
 end
 
---TODO: document what `find_id` is for
-function Picker:_next_find_id()
-  local find_id = self._find_id + 1
-  self._find_id = find_id
-
-  return find_id
-end
-
 --- A helper function for creating each of the windows in a picker
----@param bufnr number: the buffer number to be used in the window
----@param popup_opts table: options to pass to `popup.create`
+---@param bufnr integer?: the buffer to show in the window (nil: a new scratch buffer)
+---@param popup_opts table: options to pass to `ui.create`
+---@return integer win
+---@return table|nil border
 function Picker:_create_window(bufnr, popup_opts)
-  local what = bufnr or ""
-  local win, opts = popup.create(what, popup_opts)
-
+  local win, border = ui.create(bufnr, popup_opts)
   vim.wo[win].winblend = self.window.winblend
-  local border_win = opts and opts.border and opts.border.win_id
-  if border_win then
-    vim.wo[border_win].winblend = self.window.winblend
-  end
-  return win, opts, border_win
+  return win, border
 end
 
 --- Opens the given picker for the user to interact with
@@ -530,9 +438,9 @@ function Picker:find()
   self.original_bufnr = api.nvim_get_current_buf()
   self.original_win_id = api.nvim_get_current_win()
   self.original_tabpage = api.nvim_get_current_tabpage()
-  _, self.original_cword = pcall(vim.fn.expand, "<cword>")
-  _, self.original_cWORD = pcall(vim.fn.expand, "<cWORD>")
-  _, self.original_cfile = pcall(vim.fn.expand, "<cfile>")
+  _, self.original_cword = pcall(fn.expand, "<cword>")
+  _, self.original_cWORD = pcall(fn.expand, "<cWORD>")
+  _, self.original_cfile = pcall(fn.expand, "<cfile>")
   _, self.original_cline = pcall(api.nvim_get_current_line)
   _, self.original_cline = pcall(vim.trim, self.original_cline)
 
@@ -565,13 +473,10 @@ function Picker:find()
 
   -- Prompt prefix
   local prompt_prefix = self.prompt_prefix
-  vim.fn.prompt_setprompt(self.prompt_bufnr, prompt_prefix)
-  self:_reset_prefix_color()
+  fn.prompt_setprompt(self.prompt_bufnr, prompt_prefix)
+  self:_reset_prefix_color(self._current_prefix_hl_group)
 
-  -- TODO: This could be configurable in the future, but I don't know why you would
-  -- want to scroll through more than 10,000 items.
-  --
-  -- This just lets us stop doing stuff after tons of  things.
+  -- at most this many results are shown (undocumented option `temp__scrolling_limit`, default 250)
   self.max_results = self.__scrolling_limit
 
   api.nvim_buf_set_lines(self.results_bufnr, 0, self.max_results, false, utils.repeated_table(self.max_results, ""))
@@ -579,17 +484,24 @@ function Picker:find()
   local status_updater = self:get_status_updater(self.prompt_win, self.prompt_bufnr)
   local debounced_status = debounce.throttle_leading(status_updater, 50)
 
-  local tx, rx = channel.mpsc()
-  self._on_lines = tx.send
-
-  local find_id = self:_next_find_id()
+  -- a prompt change (or a refresh) cancels the running find and wakes the main loop
+  local send, wait = _async.signal()
+  self._on_lines = function()
+    local find = self._find
+    if find then
+      self._find = nil
+      find.matches.stale = true -- for finders that process results outside the find's task
+      find.task:close()
+    end
+    send()
+  end
 
   if self.default_text then
     self:set_prompt(self.default_text)
   end
 
   if vim.tbl_contains({ "insert", "normal" }, self.initial_mode) then
-    local mode = vim.fn.mode()
+    local mode = fn.mode()
     local keys
     if self.initial_mode == "normal" then
       -- n: A<ESC> makes sure cursor is at always at end of prompt w/o default_text
@@ -598,7 +510,7 @@ function Picker:find()
       -- always fully retrigger insert mode: required for going from one picker to next
       keys = mode ~= "n" and "<ESC>A" or "A"
     end
-    api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), "ni", true)
+    api.nvim_feedkeys(vim.keycode(keys), "ni", true)
   else
     utils.notify("pickers.find", {
       msg = "`initial_mode` should be one of ['normal', 'insert'] but passed " .. self.initial_mode,
@@ -606,19 +518,20 @@ function Picker:find()
     })
   end
 
-  local main_loop = async.void(function()
+  ---@async
+  local main_loop = function()
     self.sorter:_init()
 
     -- Do filetype last, so that users can register at the last second.
     pcall(api.nvim_set_option_value, "filetype", "TelescopePrompt", { buf = self.prompt_bufnr })
     pcall(api.nvim_set_option_value, "filetype", "TelescopeResults", { buf = self.results_bufnr })
 
-    await_schedule()
+    _async.yield()
 
     while true do
       -- Wait for the next input
-      rx.last()
-      await_schedule()
+      wait()
+      _async.yield()
 
       self:_reset_track()
 
@@ -629,7 +542,7 @@ function Picker:find()
 
       -- we kinda always wanna reset the color, because of `cc` and `dd` commands,
       -- which also delete the prefix and after prefix deletion we need to reapply highlighting
-      self:_reset_prefix_color()
+      self:_reset_prefix_color(self._current_prefix_hl_group)
 
       local start_time = vim.uv.hrtime()
 
@@ -641,53 +554,79 @@ function Picker:find()
 
         if line_number or column_number then
           state.set_global_key("prompt_location", { row = line_number, col = column_number })
-        elseif state.get_global_key "prompt_location" then
+        elseif state.get_global_key("prompt_location") then
           state.set_global_key("prompt_location", nil)
         end
 
         -- it is important to continue behaving as if there is no location in prompt
         prompt = filename
-      elseif state.get_global_key "prompt_location" then
+      elseif state.get_global_key("prompt_location") then
         -- in case new picker that does not support locations is opened clear the location
         state.set_global_key("prompt_location", nil)
       end
 
-      -- TODO: Entry manager should have a "bulk" setter. This can prevent a lot of redraws from display
       if self.cache_picker == false or self.cache_picker.is_cached ~= true then
+        local discarded = self.sorter._discard_state and self.sorter._discard_state.filtered
         self.sorter:_start(prompt)
-        self.manager = EntryManager:new(self.max_results, self.entry_adder, self.stats)
+        local narrowable = self:_narrowable()
+        local candidates = narrowable and self:_narrowed_candidates(discarded)
+        self.manager = EntryManager:new(self.max_results, self._results_changed)
 
+        -- the matches of this prompt, in finder order (see `_narrowed_candidates`), recorded in the
+        -- one of two reused arrays that the previous matches don't use (no new array per prompt)
+        local matches = { finder = self.finder, n = 0 }
+        if narrowable then
+          local prev, lists = self._matches, self._match_lists or {}
+          self._match_lists = lists
+          local k = (prev and prev.list == lists[1]) and 2 or 1
+          if not lists[k] then
+            lists[k] = new_tab(candidates and candidates.n or 0, 0)
+          end
+          matches.list = lists[k]
+        end
+        self._matches = matches
         self:_reset_highlights()
-        local process_result = self:get_result_processor(find_id, prompt, debounced_status)
-        local process_complete = self:get_result_completor(self.results_bufnr, find_id, prompt, status_updater)
+        local process_result = self:get_result_processor(prompt, debounced_status)
+        local completor = self:get_result_completor(self.results_bufnr, prompt, status_updater)
+        local process_complete = function()
+          if not matches.stale then
+            matches.complete, matches.processed = true, self.stats.processed
+            completor()
+          end
+        end
 
-        local ok, msg = pcall(function()
-          self.finder(prompt, process_result, process_complete)
+        -- the find is a child task, closed by the next prompt change (see `self._on_lines`)
+        local task = vim.async.run(function()
+          if candidates then
+            self:_process_candidates(candidates, process_result, process_complete)
+          else
+            self.finder(prompt, process_result, process_complete)
+          end
         end)
+        self._find = { task = task, matches = matches }
+        local ok, msg = vim.async.pawait(task)
+        self._find = nil
 
-        if not ok then
-          log.warn("Finder failed with msg: ", msg)
+        if not ok and msg ~= "closed" then
+          utils.notify("pickers.find", { msg = "Finder failed: " .. tostring(msg), level = "WARN" })
         end
 
         local diff_time = (vim.uv.hrtime() - start_time) / 1e6
         if self.debounce and diff_time < self.debounce then
-          async.util.sleep(self.debounce - diff_time)
+          vim.async.sleep(math.floor(self.debounce - diff_time))
         end
       else
-        -- TODO(scroll): This can only happen once, I don't like where it is.
         self:_resume_picker()
       end
     end
-  end)
+  end
 
   -- Register attach
   api.nvim_buf_attach(self.prompt_bufnr, false, {
-    on_lines = function(...)
+    on_lines = function()
       if self._finder_attached then
-        find_id = self:_next_find_id()
-
-        status_updater { completed = false }
-        self._on_lines(...)
+        status_updater({ completed = false })
+        self._on_lines()
       end
     end,
 
@@ -697,9 +636,10 @@ function Picker:find()
   })
 
   api.nvim_create_augroup("PickerInsert", {})
-  -- TODO: Use WinLeave as well?
+  -- also fires when the prompt window is left or closed (the prompt buffer is shown in no other
+  -- window), so no WinLeave needed
   api.nvim_create_autocmd("BufLeave", {
-    buffer = self.prompt_bufnr,
+    buf = self.prompt_bufnr,
     group = "PickerInsert",
     nested = true,
     once = true,
@@ -708,7 +648,7 @@ function Picker:find()
     end,
   })
   api.nvim_create_autocmd("VimResized", {
-    buffer = self.prompt_bufnr,
+    buf = self.prompt_bufnr,
     group = "PickerInsert",
     nested = true,
     callback = function()
@@ -725,13 +665,10 @@ function Picker:find()
       -- compatibility
       prompt_bufnr = self.prompt_bufnr,
       prompt_win = self.prompt_win,
-      prompt_border_win = self.prompt_border.winid,
       results_bufnr = self.results_bufnr,
       results_win = self.results_win,
-      results_border_win = self.results_border.winid,
       preview_bufnr = self.preview_bufnr,
       preview_win = self.preview_win,
-      preview_border_win = self.preview_border and self.preview_border.winid,
     }, {
       __mode = "kv",
     })
@@ -739,8 +676,14 @@ function Picker:find()
 
   mappings.apply_keymap(self.prompt_bufnr, self.attach_mappings, config.values.mappings)
 
-  tx.send()
-  main_loop()
+  send()
+  -- closed in `_detach`; report other errors
+  self._main_task = vim.async.run(main_loop)
+  self._main_task:on_complete(function(err)
+    if err ~= nil and err ~= "closed" then
+      error(err, 0)
+    end
+  end)
 end
 
 --- A helper function to update picker windows when layout options are changed
@@ -783,7 +726,7 @@ end
 
 --- A wrapper for `Picker:recalculate_layout()` that also handles maintaining cursor position
 function Picker:full_layout_update()
-  local oldinfo = vim.fn.getwininfo(self.results_win)[1]
+  local oldinfo = fn.getwininfo(self.results_win)[1]
   local oldcursor = api.nvim_win_get_cursor(self.results_win)
   self:recalculate_layout()
   self:refresh_previewer()
@@ -793,7 +736,6 @@ function Picker:full_layout_update()
   update_scroll(self.results_win, oldinfo, oldcursor, self.sorting_strategy, buf_maxline)
 end
 
--- TODO: update multi-select with the correct tag name when available
 --- A simple interface to remove an entry from the results window without
 --- closing telescope. This either deletes the current selection or all the
 --- selections made using multi-select. It can be used to define actions
@@ -825,8 +767,9 @@ function Picker:delete_selection(delete_cb)
     used_multi_select = false
   end
 
+  local results = assert(self.finder.results, "delete_selection needs a finder with static results")
   local selection_index = {}
-  for result_index, result_entry in pairs(self.finder.results) do
+  for result_index, result_entry in pairs(results) do
     if vim.tbl_contains(delete_selections, result_entry) then
       table.insert(selection_index, result_index)
     end
@@ -838,9 +781,9 @@ function Picker:delete_selection(delete_cb)
     return x > y
   end)
   for _, index in ipairs(selection_index) do
-    local delete_cb_return = delete_cb(self.finder.results[index])
+    local delete_cb_return = delete_cb(results[index])
     if delete_cb_return == nil or delete_cb_return == true then
-      table.remove(self.finder.results, index)
+      table.remove(results, index)
     end
   end
 
@@ -854,10 +797,10 @@ function Picker:delete_selection(delete_cb)
   end, 50)
 end
 
----@param text string text to set as prompt
+---@param text? string text to set as prompt
 ---@param reset boolean? whether to replace prompt with text entirely or just append
 function Picker:set_prompt(text, reset)
-  reset = utils.if_nil(reset, true)
+  reset = vim.nonnil(reset, true)
   if not reset then
     text = self:_get_prompt() .. text
   end
@@ -874,18 +817,17 @@ function Picker.close_windows(status)
 end
 
 --- Get the entry table of the current selection
----@return table
+---@return table?
 function Picker:get_selection()
   return self._selection_entry
 end
 
 --- Get the row number of the current selection
----@return number
+---@return integer
 function Picker:get_selection_row()
   if self._selection_row then
     -- If the current row is no longer selectable than reduce it to num_results - 1, so the next selectable row.
     -- This makes selection_strategy `row` work much better if the selected row is no longer part of the output.
-    --TODO(conni2461): Maybe this can be moved to scroller. (currently in a hotfix so not viable)
     if self.selection_strategy == "row" then
       local num_results = self.manager:num_results()
       if self.sorting_strategy == "ascending" then
@@ -905,13 +847,13 @@ function Picker:get_selection_row()
 end
 
 --- Move the current selection by `change` steps
----@param change number
+---@param change integer
 function Picker:move_selection(change)
   self:set_selection(self:get_selection_row() + change)
 end
 
 --- Add the entry of the given row to the multi-select object
----@param row number: the number of the chosen row
+---@param row integer: the number of the chosen row
 function Picker:add_selection(row)
   local entry = self.manager:get_entry(self:get_index(row))
   self._multi:add(entry)
@@ -922,7 +864,7 @@ function Picker:add_selection(row)
 end
 
 --- Remove the entry of the given row to the multi-select object
----@param row number: the number of the chosen row
+---@param row integer: the number of the chosen row
 function Picker:remove_selection(row)
   local entry = self.manager:get_entry(self:get_index(row))
   self._multi:drop(entry)
@@ -933,8 +875,8 @@ function Picker:remove_selection(row)
 end
 
 --- Check if the given row is in the multi-select object
----@param entry table: table with information about the chosen entry
----@return number: the "count" associated to the entry in the multi-select
+---@param entry table?: table with information about the chosen entry
+---@return integer?: the "count" associated to the entry in the multi-select
 --- object (if present), `nil` otherwise
 function Picker:is_multi_selected(entry)
   return self._multi:is_selected(entry)
@@ -948,7 +890,7 @@ end
 
 --- Toggle the given row in and out of the multi-select object.
 --- Also updates the highlighting for the given entry
----@param row number: the number of the chosen row
+---@param row integer: the number of the chosen row
 function Picker:toggle_selection(row)
   local entry = self.manager and self.manager:get_entry(self:get_index(row))
   if entry == nil then
@@ -971,7 +913,11 @@ end
 function Picker:_reset_prefix_color(hl_group)
   self._current_prefix_hl_group = hl_group or nil
 
-  if self.prompt_prefix ~= "" and api.nvim_buf_is_valid(self.prompt_bufnr) then
+  if not api.nvim_buf_is_valid(self.prompt_bufnr) then
+    return
+  end
+  api.nvim_buf_clear_namespace(self.prompt_bufnr, ns_telescope_prompt_prefix, 0, -1)
+  if self.prompt_prefix ~= "" then
     vim.hl.range(
       self.prompt_bufnr,
       ns_telescope_prompt_prefix,
@@ -982,9 +928,6 @@ function Picker:_reset_prefix_color(hl_group)
   end
 end
 
--- TODO(conni2461): Maybe _ prefix these next two functions
--- TODO(conni2461): Next two functions only work together otherwise color doesn't work
---                  Probably a issue with prompt buffers
 --- Change the prefix in the prompt to be `new_prefix` and apply `hl_group`
 ---@param new_prefix string: the string to be used as the new prefix
 ---@param hl_group string: the name of the chosen highlight
@@ -994,7 +937,7 @@ function Picker:change_prompt_prefix(new_prefix, hl_group)
   end
 
   if new_prefix ~= "" then
-    vim.fn.prompt_setprompt(self.prompt_bufnr, new_prefix)
+    fn.prompt_setprompt(self.prompt_bufnr, new_prefix)
   else
     api.nvim_buf_set_text(self.prompt_bufnr, 0, 0, 0, #self.prompt_prefix, {})
     vim.bo[self.prompt_bufnr].buftype = ""
@@ -1004,7 +947,7 @@ function Picker:change_prompt_prefix(new_prefix, hl_group)
 end
 
 --- Reset the prompt to the provided `text`
----@param text string
+---@param text? string
 function Picker:reset_prompt(text)
   local prompt_text = self.prompt_prefix .. (text or "")
   api.nvim_buf_set_lines(self.prompt_bufnr, 0, -1, false, { prompt_text })
@@ -1015,36 +958,42 @@ function Picker:reset_prompt(text)
   end
 end
 
----@param finder finder: telescope finder (see telescope/finders.lua)
----@param opts table: options to pass when refreshing the picker
----@field new_prefix string|table: either as string or { new_string, hl_group }
----@field reset_prompt bool: whether to reset the prompt
----@field multi MultiSelect: multi-selection to persist upon renewing finder (see telescope/pickers/multi.lua)
+---@class telescope.picker.refresh.opts
+---@field new_prefix? string|table either as string or { new_string, hl_group }
+---@field prefix_hl_group? string highlight group of a string `new_prefix`
+---@field reset_prompt? boolean whether to reset the prompt
+---@field multi? MultiSelect multi-selection to persist upon renewing finder (see telescope/pickers/multi.lua)
+
+---@param finder? telescope.Finder: telescope finder (see telescope/finders.lua)
+---@param opts? telescope.picker.refresh.opts: options to pass when refreshing the picker
 function Picker:refresh(finder, opts)
   opts = opts or {}
   if opts.new_prefix then
-    local handle = type(opts.new_prefix) == "table" and unpack or function(x)
-      return x
+    local new_prefix, hl_group = opts.new_prefix, opts.prefix_hl_group
+    if type(new_prefix) == "table" then
+      new_prefix, hl_group = new_prefix[1], new_prefix[2]
     end
-    self:change_prompt_prefix(handle(opts.new_prefix), opts.prefix_hl_group)
+    self:change_prompt_prefix(new_prefix, hl_group)
   end
 
   if finder then
     self.finder:close()
     self.finder = finder
-    self._multi = utils.if_nil(opts.multi, MultiSelect:new())
+    self._multi = vim.nonnil(opts.multi, MultiSelect:new())
   end
+  -- the finder's results may have changed (e.g. `delete_selection`): don't narrow
+  self._matches = nil
 
   -- reset already triggers finder loop
   if opts.reset_prompt then
     self:reset_prompt()
   else
-    self._on_lines(nil, nil, nil, 0, 1)
+    self._on_lines()
   end
 end
 
 ---Set the selection to the provided `row`
----@param row number
+---@param row integer
 function Picker:set_selection(row)
   if not self.manager then
     return
@@ -1078,7 +1027,7 @@ function Picker:set_selection(row)
 
   local entry = self.manager:get_entry(self:get_index(row))
 
-  local prompt_location = state.get_global_key "prompt_location"
+  local prompt_location = state.get_global_key("prompt_location")
   if entry and prompt_location then
     entry.lnum = prompt_location.row or 0
     if prompt_location.col and prompt_location.col > 0 then
@@ -1099,19 +1048,18 @@ function Picker:set_selection(row)
     return
   end
 
-  local old_entry
+  local old_entry ---@type table?
 
-  -- TODO: Probably should figure out what the rows are that made this happen...
-  --        Probably something with setting a row that's too high for this?
-  --        Not sure.
+  -- entry displays and sorter highlighters are user code: don't let their errors break selection
   local set_ok, set_errmsg = pcall(function()
     local prompt = self:_get_prompt()
 
     -- Check if previous selection is still visible
-    if self._selection_entry and self.manager:find_entry(self._selection_entry) then
+    local old_index = self._selection_entry and self.manager:find_entry(self._selection_entry)
+    if old_index then
       -- Find old selection, and update prefix and highlights
       old_entry = self._selection_entry
-      local old_row = self:get_row(self.manager:find_entry(old_entry))
+      local old_row = self:get_row(old_index)
 
       self._selection_entry = entry
 
@@ -1128,15 +1076,13 @@ function Picker:set_selection(row)
     local display, _ = entry_display.resolve(self, entry)
     display = caret .. display
 
-    -- TODO: You should go back and redraw the highlights for this line from the sorter.
-    -- That's the only smart thing to do.
     if not api.nvim_buf_is_valid(results_bufnr) then
-      log.debug "Invalid buf somehow..."
+      log.debug("Invalid buf somehow...")
       return
     end
 
     -- don't highlight any whitespace at the end of caret
-    self.highlighter:hi_selection(row, caret:match "(.*%S)")
+    self.highlighter:hi_selection(row, caret:match("(.*%S)"))
     self.highlighter:hi_sorter(row, prompt, display)
 
     self.highlighter:hi_multiselect(row, self:is_multi_selected(entry))
@@ -1152,7 +1098,6 @@ function Picker:set_selection(row)
     return
   end
 
-  -- TODO: Get row & text in the same obj
   self._selection_entry = entry
   self._selection_row = row
 
@@ -1169,7 +1114,7 @@ function Picker:update_prefix(entry, row)
       t = self.entry_prefix
     end
     if multi and type(self.multi_icon) == "string" then
-      t = truncate(t, strdisplaywidth(t) - strdisplaywidth(self.multi_icon), "") .. self.multi_icon
+      t = utils.truncate(t, fn.strdisplaywidth(t) - fn.strdisplaywidth(self.multi_icon), "") .. self.multi_icon
     end
     return t
   end
@@ -1204,8 +1149,6 @@ function Picker:refresh_previewer()
     and status.layout.preview.winid
     and api.nvim_win_is_valid(status.layout.preview.winid)
   then
-    self:_increment "previewed"
-
     self.previewer:preview(self._selection_entry, status)
     if self.preview_border then
       if self.fix_preview_title then
@@ -1215,17 +1158,20 @@ function Picker:refresh_previewer()
       local new_title = self.previewer:title(self._selection_entry, config.values.dynamic_preview_title)
       if new_title ~= nil and new_title ~= self.preview_title then
         self.preview_title = new_title
-        self.layout.preview.border:change_title(new_title)
+        if self.layout.preview then
+          self.layout.preview.border:change_title(new_title)
+        end
       end
     end
   end
 end
 
 function Picker:cycle_previewers(next)
-  local size = #self.all_previewers
-  if size == 1 then
+  local all_previewers = self.all_previewers
+  if not all_previewers or #all_previewers <= 1 then
     return
   end
+  local size = #all_previewers
 
   self.current_previewer_index = self.current_previewer_index + next
   if self.current_previewer_index > size then
@@ -1235,94 +1181,101 @@ function Picker:cycle_previewers(next)
   end
 
   if self.previewer then
-    self.previewer = self.all_previewers[self.current_previewer_index]
+    self.previewer = all_previewers[self.current_previewer_index]
     self:refresh_previewer()
   elseif self.hidden_previewer then
-    self.hidden_previewer = self.all_previewers[self.current_previewer_index]
+    self.hidden_previewer = all_previewers[self.current_previewer_index]
   end
 end
 
---- Handler for when entries are added by `self.manager`
----@param index number: the index to add the entry at
----@param entry table: the entry that has been added to the manager
----@param insert boolean: whether the entry has been "inserted" or not
-function Picker:entry_adder(index, entry, _, insert)
-  if not entry then
+--- Called by the entry manager when the results from `index` on changed (an insertion shifts all
+--- results after it). They are drawn by `_draw_results`: right away if the last draw is at least
+--- `DRAW_INTERVAL` ago, else after that delay. So results still fill in while a finder streams them,
+--- but each row is drawn once per batch instead of on every insertion; the completor draws the rest.
+---@param index integer
+function Picker:_results_changed(index)
+  if not self._dirty_from or index < self._dirty_from then
+    self._dirty_from = index
+  end
+  if not self._last_draw or vim.uv.hrtime() - self._last_draw >= DRAW_INTERVAL * 1e6 then
+    self:_draw_results()
+  elseif not self._draw_scheduled then
+    self._draw_scheduled = true
+    vim.defer_fn(function()
+      self._draw_scheduled = false
+      self:_draw_results()
+    end, DRAW_INTERVAL)
+  end
+end
+
+--- Draw the shown results that changed since the last draw (see `_results_changed`), replacing
+--- their rows in one go.
+function Picker:_draw_results()
+  local from = self._dirty_from
+  self._dirty_from = nil
+  self._last_draw = vim.uv.hrtime()
+  if not from or self.closed or self:is_done() or not api.nvim_buf_is_valid(self.results_bufnr) then
+    return
+  end
+  local last = math.min(self.manager:num_results(), self.max_results)
+  if from > last then
     return
   end
 
-  local row = self:get_row(index)
-
-  -- If it's less than 0, then we don't need to show it at all.
-  if row < 0 then
-    log.debug("ON_ENTRY: Weird row", row)
-    return
+  local bufnr, prefix = self.results_bufnr, self.entry_prefix
+  local entries, displays, display_hls = {}, {}, {}
+  for index = from, last do
+    local entry = self.manager:get_entry(index)
+    local display, display_highlights = entry_display.resolve(self, entry)
+    if not display then
+      log.info("Weird entry", entry)
+      display = ""
+    end
+    display = prefix .. display
+    -- this only fails when people leave newlines in their results, so clean it up for them
+    if display:find("\n", 1, true) then
+      display = display:gsub("\n", " | ")
+    end
+    local k = index - from + 1
+    entries[k], displays[k], display_hls[k] = entry, display, display_highlights or false
   end
 
-  local display, display_highlights = entry_display.resolve(self, entry)
-  if not display then
-    log.info("Weird entry", entry)
-    return
-  end
-
-  -- This is the two spaces to manage the '> ' stuff.
-  -- Maybe someday we can use extmarks or floaty text or something to draw this and not insert here.
-  -- until then, insert two spaces
-  local prefix = self.entry_prefix
-  display = prefix .. display
-
-  self:_increment "displayed"
-
-  local offset = insert and 0 or 1
-  if not api.nvim_buf_is_valid(self.results_bufnr) then
-    log.debug "ON_ENTRY: Invalid buffer"
-    return
-  end
-
-  -- TODO: Does this every get called?
-  -- local line_count = a.nvim_win_get_height(self.results_win)
-  local line_count = api.nvim_buf_line_count(self.results_bufnr)
-  if row > line_count then
-    return
-  end
-
-  if insert then
-    if self.sorting_strategy == "descending" then
-      api.nvim_buf_set_lines(self.results_bufnr, 0, 1, false, {})
+  -- rows of the first and last changed result, and the lines in buffer order
+  local first_row, last_row, lines
+  if self.sorting_strategy == "ascending" then
+    first_row, last_row, lines = from - 1, last - 1, displays
+  else
+    first_row, last_row, lines = self.max_results - last, self.max_results - from, {}
+    for k = #displays, 1, -1 do
+      lines[#lines + 1] = displays[k]
     end
   end
-
-  local set_ok, msg = pcall(api.nvim_buf_set_lines, self.results_bufnr, row, row + offset, false, { display })
-  if set_ok then
-    if display_highlights then
-      self.highlighter:hi_display(row, prefix, display_highlights)
-    end
-    self:update_prefix(entry, row)
-    self:highlight_one_row(self.results_bufnr, self:_get_prompt(), display, row)
-  end
-
-  if not set_ok then
+  local ok, msg = pcall(api.nvim_buf_set_lines, bufnr, first_row, last_row + 1, false, lines)
+  if not ok then
     log.debug("Failed to set lines...", msg)
+    return
   end
 
-  -- This pretty much only fails when people leave newlines in their results.
-  --  So we'll clean it up for them if it fails.
-  if not set_ok and display:find "\n" then
-    display = display:gsub("\n", " | ")
-    api.nvim_buf_set_lines(self.results_bufnr, row, row + 1, false, { display })
+  -- replaced lines keep their extmarks: clear the old highlights
+  api.nvim_buf_clear_namespace(bufnr, ns_telescope_matching, first_row, last_row + 1)
+  self.highlighter:clear_display(first_row, last_row + 1)
+  local prompt = self:_get_prompt()
+  for k, entry in ipairs(entries) do
+    local row = self:get_row(from + k - 1)
+    if display_hls[k] then
+      self.highlighter:hi_display(row, prefix, display_hls[k])
+    end
+    if entry == self._selection_entry or self:is_multi_selected(entry) then
+      self:update_prefix(entry, row)
+    end
+    self:highlight_one_row(bufnr, prompt, displays[k], row)
   end
 end
 
 --- Reset tracked information for this picker
 function Picker:_reset_track()
   self.stats.processed = 0
-  self.stats.displayed = 0
-  self.stats.display_fn = 0
-  self.stats.previewed = 0
-  self.stats.status = 0
-
   self.stats.filtered = 0
-  self.stats.highlights = 0
 end
 
 --- Increment the count of the tracked info at `self.stats[key]`
@@ -1331,14 +1284,6 @@ function Picker:_increment(key)
   self.stats[key] = (self.stats[key] or 0) + 1
 end
 
---- Decrement the count of the tracked info at `self.stats[key]`
----@param key string
-function Picker:_decrement(key)
-  self.stats[key] = (self.stats[key] or 0) - 1
-end
-
--- TODO: Decide how much we want to use this.
---  Would allow for better debugging of items.
 function Picker:register_completion_callback(cb)
   table.insert(self._completion_callbacks, cb)
 end
@@ -1354,7 +1299,7 @@ function Picker:_on_complete()
 end
 
 --- Close all open Telescope pickers
-function Picker:close_existing_pickers()
+function Picker.close_existing_pickers(_)
   for _, prompt_bufnr in ipairs(state.get_existing_prompt_bufnrs()) do
     pcall(actions.close, prompt_bufnr)
   end
@@ -1362,8 +1307,8 @@ end
 
 --- Returns a function that sets virtual text for the count indicator
 --- e.g. "10/50" as "filtered"/"processed"
----@param prompt_win number
----@param prompt_bufnr number
+---@param prompt_win integer
+---@param prompt_bufnr integer
 ---@return function
 function Picker:get_status_updater(prompt_win, prompt_bufnr)
   return function(opts)
@@ -1386,33 +1331,43 @@ function Picker:get_status_updater(prompt_win, prompt_bufnr)
       virt_text = { { text, "TelescopePromptCounter" } },
       virt_text_pos = "right_align",
     })
-
-    self:_increment "status"
   end
 end
 
 --- Returns a function that will process an element.
 --- Returned function handles updating the "filtered" and "processed" counts
---- as appropriate and runs the sorters score function
----@param find_id number
+--- as appropriate and runs the sorters score function. It returns true once the find is stale.
 ---@param prompt string
 ---@param status_updater function
----@return function
-function Picker:get_result_processor(find_id, prompt, status_updater)
-  local count = 0
+---@return fun(entry: table?): boolean?
+function Picker:get_result_processor(prompt, status_updater)
+  local running = { completed = false } -- no table per result
+  local ignore_patterns = self.file_ignore_patterns or {}
+  local ignored -- entry -> whether a pattern matches it
+  if ignore_patterns[1] then
+    -- entries of static and oneshot finders come again with every prompt: check each only once
+    self._ignored = self._ignored or setmetatable({}, { __mode = "k" })
+    ignored = self._ignored
+  end
+  local matches = self._matches or { n = 0 }
+  local list = matches.list
 
   local cb_add = function(score, entry)
     -- may need the prompt for tiebreak
     self.manager:add_entry(self, score, entry, prompt)
-    status_updater { completed = false }
+    if list then
+      local n = matches.n + 1
+      matches.n, list[n] = n, entry
+    end
+    status_updater(running)
   end
 
   local cb_filter = function(_)
-    self:_increment "filtered"
+    self:_increment("filtered")
   end
 
   return function(entry)
-    if find_id ~= self._find_id then
+    if matches.stale then
       return true
     end
 
@@ -1420,42 +1375,87 @@ function Picker:get_result_processor(find_id, prompt, status_updater)
       return
     end
 
-    self:_increment "processed"
-
-    count = count + 1
-
-    -- TODO: Probably should asyncify this / cache this / do something because this probably takes
-    -- a ton of time on large results.
-    log.trace("Processing result... ", entry)
-    for _, v in ipairs(self.file_ignore_patterns or {}) do
-      local file = utils.if_nil(entry.filename, type(entry.value) == "string" and entry.value) -- false if none is true
-      if file then
-        if string.find(file, v) then
-          log.trace("SKIPPING", entry.value, "because", v)
-          self:_decrement "processed"
-          return
+    if ignored then
+      local skip = ignored[entry]
+      if skip == nil then
+        skip = false
+        -- the file name, or false if there is none
+        local file = vim.nonnil(entry.filename, type(entry.value) == "string" and entry.value)
+        if file then
+          for _, v in ipairs(ignore_patterns) do
+            if string.find(file, v) then
+              skip = true
+              break
+            end
+          end
         end
+        ignored[entry] = skip
+      end
+      if skip then
+        return
       end
     end
+
+    self:_increment("processed")
 
     self.sorter:score(prompt, entry, cb_add, cb_filter)
   end
 end
 
+--- Narrowing: when the prompt extends the previous one, only the previous matches can match, so
+--- score just those (in finder order, so results are identical) instead of the finder's results.
+--- Only for a `prompt_independent` finder and a discarding sorter (`prefilter` opts out of
+--- discarding).
+function Picker:_narrowable()
+  local sorter = self.sorter
+  return self.finder.prompt_independent and sorter.discard and rawget(sorter, "_was_discarded") == nil
+end
+
+--- The previous matches, if the sorter kept its discards (the prompt extends the previous one, and
+--- its `start` didn't reset them) and the previous prompt was processed completely.
+---@param discarded table: `sorter._discard_state.filtered` before `sorter:_start(prompt)`
+---@return table|nil: the previous matches
+function Picker:_narrowed_candidates(discarded)
+  local prev = self._matches
+  if
+    prev
+    and prev.complete
+    and prev.list
+    and prev.finder == self.finder
+    and discarded ~= nil
+    and self.sorter._discard_state.filtered == discarded
+  then
+    return prev
+  end
+end
+
+--- Process the narrowed `candidates` like a static finder would process its results.
+---@async
+---@param candidates { list: table[], n: integer, processed: integer }
+---@param process_result fun(entry: table?): boolean?
+---@param process_complete fun()
+function Picker:_process_candidates(candidates, process_result, process_complete)
+  -- count the skipped entries as processed and filtered, as the finder would have
+  local skipped = candidates.processed - candidates.n
+  self.stats.processed, self.stats.filtered = skipped, skipped
+  _async.process_list(candidates.list, candidates.n, process_result)
+  process_complete()
+end
+
 --- Handles updating the picker after all the entries are scored/processed.
----@param results_bufnr number
----@param _ number
+---@param results_bufnr integer
 ---@param prompt string
 ---@param status_updater function
-function Picker:get_result_completor(results_bufnr, _, prompt, status_updater)
+function Picker:get_result_completor(results_bufnr, prompt, status_updater)
   return vim.schedule_wrap(function()
     if self.closed == true or self:is_done() then
       return
     end
 
+    self:_draw_results()
     self:_do_selection(prompt)
 
-    status_updater { completed = true }
+    status_updater({ completed = true })
 
     self:clear_extra_rows(results_bufnr)
     self.sorter:_finish(prompt)
@@ -1473,7 +1473,6 @@ end
 
 function Picker:_do_selection(prompt)
   local selection_strategy = self.selection_strategy or "reset"
-  -- TODO: Either: always leave one result or make sure we actually clean up the results when nothing matches
   if selection_strategy == "row" then
     if self._selection_row == nil and self.default_selection_index ~= nil then
       self:set_selection(self:get_row(self.default_selection_index))
@@ -1509,7 +1508,7 @@ function Picker:_do_selection(prompt)
     if self._selection_entry then
       local old_entry, old_row = self._selection_entry, self._selection_row
       self:reset_selection() -- required to reset selection before updating prefix
-      if old_row >= 0 then
+      if old_row and old_row >= 0 then
         self:update_prefix(old_entry, old_row)
         self.highlighter:hi_multiselect(old_row, self:is_multi_selected(old_entry))
       end
@@ -1521,7 +1520,8 @@ function Picker:_do_selection(prompt)
 end
 
 --- Wrapper function for `Picker:new` that incorporates user provided `opts`
---- with the telescope `defaults`
+--- with the telescope `defaults`. If both define `attach_mappings` or `on_close`, both are called
+--- (the defaults first).
 ---@param opts table
 ---@param defaults table
 ---@return Picker
@@ -1548,6 +1548,12 @@ pickers.new = function(opts, defaults)
           v(...)
           return opt_value(...)
         end
+      elseif k == "on_close" then
+        local opt_value = result[k]
+        result[k] = function()
+          v()
+          opt_value()
+        end
       end
     end
   end
@@ -1565,18 +1571,19 @@ pickers.new = function(opts, defaults)
 end
 
 --- Close the picker which has prompt with buffer number `prompt_bufnr`
----@param prompt_bufnr number
+---@param prompt_bufnr integer
 function pickers.on_close_prompt(prompt_bufnr)
   local status = state.get_status(prompt_bufnr)
   local picker = status.picker
   require("telescope.actions.state").get_current_history():reset()
 
   if type(picker.cache_picker) == "table" then
-    local cached_pickers = state.get_global_key "cached_pickers" or {}
+    local cached_pickers = state.get_global_key("cached_pickers") or {}
 
-    if type(picker.cache_picker.index) == "number" then
+    local index = picker.cache_picker.index
+    if index then
       if not vim.tbl_isempty(cached_pickers) then
-        table.remove(cached_pickers, picker.cache_picker.index)
+        table.remove(cached_pickers, index)
       end
     end
 
@@ -1585,9 +1592,9 @@ function pickers.on_close_prompt(prompt_bufnr)
       if picker.cache_picker.limit_entries > 0 then
         -- edge case: starting in normal mode and not having run a search means having no manager instantiated
         if picker.manager then
-          picker.manager.linked_states:truncate(picker.cache_picker.limit_entries)
+          picker.manager:truncate(picker.cache_picker.limit_entries)
         else
-          picker.manager = EntryManager:new(picker.max_results, picker.entry_adder, picker.stats)
+          picker.manager = EntryManager:new(picker.max_results, picker._results_changed)
         end
       end
       local curr_prompt = picker:_get_prompt()
@@ -1626,14 +1633,18 @@ function pickers.on_close_prompt(prompt_bufnr)
   end
 
   -- so we dont call close_windows multiple times we clear that autocmd
-  api.nvim_clear_autocmds {
+  api.nvim_clear_autocmds({
     group = "PickerInsert",
     event = "BufLeave",
-    buffer = prompt_bufnr,
-  }
+    buf = prompt_bufnr,
+  })
   picker.close_windows(status)
 
   vim.o.mousemoveevent = picker.__original_mousemoveevent
+
+  if picker.on_close then
+    picker.on_close()
+  end
 end
 
 function pickers.on_resize_window(prompt_bufnr)
@@ -1646,7 +1657,8 @@ end
 --- Get the prompt text without the prompt prefix.
 function Picker:_get_prompt()
   local cursor_line = api.nvim_win_get_cursor(self.prompt_win)[1] - 1
-  return api.nvim_buf_get_lines(self.prompt_bufnr, cursor_line, cursor_line + 1, false)[1]:sub(#self.prompt_prefix + 1)
+  local line = api.nvim_buf_get_lines(self.prompt_bufnr, cursor_line, cursor_line + 1, false)[1] --[[@as string]]
+  return line:sub(#self.prompt_prefix + 1)
 end
 
 function Picker:_reset_highlights()
@@ -1660,13 +1672,10 @@ function Picker:_toggle_finder_attach()
 end
 
 function Picker:_detach()
+  if self._main_task then
+    self._main_task:close()
+  end
   self.finder:close()
-
-  -- TODO: Can we add a "cleanup" / "teardown" function that completely removes these.
-  -- self.finder = nil
-  -- self.previewer = nil
-  -- self.sorter = nil
-  -- self.manager = nil
 
   self.closed = true
 end
@@ -1690,17 +1699,14 @@ function Picker:_get_next_filtered_prompt()
 end
 
 function Picker:_resume_picker()
-  -- resume previous picker
-  local index = 1
-  for entry in self.manager:iter() do
-    self:entry_adder(index, entry, _, true)
-    index = index + 1
-  end
+  -- resume previous picker: draw its results
+  self._dirty_from = 1
+  self:_draw_results()
   self.cache_picker.is_cached = false
   local on_resume_complete = function()
     if api.nvim_buf_is_valid(self.prompt_bufnr) then
       api.nvim_buf_call(self.prompt_bufnr, function()
-        vim.cmd "do User TelescopeResumePost"
+        api.nvim_exec_autocmds("User", { pattern = "TelescopeResumePost" })
       end)
     end
   end
@@ -1710,7 +1716,7 @@ function Picker:_resume_picker()
     on_resume_complete()
   else
     -- scheduling required to apply highlighting and selection appropriately
-    await_schedule(function()
+    vim.schedule(function()
       if self.cache_picker.selection_row ~= nil then
         self:set_selection(self.cache_picker.selection_row)
       end

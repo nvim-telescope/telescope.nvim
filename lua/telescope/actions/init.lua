@@ -1,3 +1,6 @@
+-- docgen needs `@param` on assignments that aren't function definitions
+---@diagnostic disable: annotation-usage-error, undefined-doc-param
+
 ---@brief
 --- These functions are useful for people creating their own mappings.
 ---
@@ -18,7 +21,7 @@
 --- end
 --- ```
 ---
---- See |telescope.actions.state| for more information.
+--- See |telescope.actions_state| for more information.
 ---
 --- (2) To transform a module of functions into a module of "action"s, you need
 --- to do the following:
@@ -43,27 +46,27 @@
 --- ```
 ---
 --- Another interesting thing to do is that these actions now have functions you
---- can call. These functions include `:replace(f)`, `:replace_if(f, c)`,
+--- can call. These functions include `:replace(f)`, `:replace_if(c, f)`,
 --- `replace_map(tbl)` and `enhance(tbl)`. More information on these functions
---- can be found in the `developers.md` and `lua/tests/automated/action_spec.lua`
+--- can be found in the `DEVELOPERS.md` and `tests/automated/action_spec.lua`
 --- file.
 
+local fn = vim.fn
 local api = vim.api
 
 local conf = require("telescope.config").values
-local state = require "telescope.state"
-local utils = require "telescope.utils"
-local popup = require "plenary.popup"
-local p_scroller = require "telescope.pickers.scroller"
+local state = require("telescope.state")
+local utils = require("telescope.utils")
+local p_scroller = require("telescope.pickers.scroller")
 
-local action_state = require "telescope.actions.state"
-local action_utils = require "telescope.actions.utils"
-local action_set = require "telescope.actions.set"
-local entry_display = require "telescope.pickers.entry_display"
-local from_entry = require "telescope.from_entry"
+local action_state = require("telescope.actions.state")
+local action_utils = require("telescope.actions.utils")
+local action_set = require("telescope.actions.set")
+local entry_display = require("telescope.pickers.entry_display")
+local from_entry = require("telescope.from_entry")
 
 local transform_mod = require("telescope.actions.mt").transform_mod
-local resolver = require "telescope.config.resolve"
+local resolver = require("telescope.config.resolve")
 
 local actions = setmetatable({}, {
   __index = function(_, k)
@@ -78,33 +81,33 @@ local append_to_history = function(prompt_bufnr)
 end
 
 --- Move the selection to the next entry
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_selection_next = function(prompt_bufnr)
   action_set.shift_selection(prompt_bufnr, 1)
 end
 
 --- Move the selection to the previous entry
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_selection_previous = function(prompt_bufnr)
   action_set.shift_selection(prompt_bufnr, -1)
 end
 
 --- Move the selection to the entry that has a worse score
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_selection_worse = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
   action_set.shift_selection(prompt_bufnr, p_scroller.worse(picker.sorting_strategy))
 end
 
 --- Move the selection to the entry that has a better score
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_selection_better = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
   action_set.shift_selection(prompt_bufnr, p_scroller.better(picker.sorting_strategy))
 end
 
 --- Move to the top of the picker
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_to_top = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_selection(
@@ -113,7 +116,7 @@ actions.move_to_top = function(prompt_bufnr)
 end
 
 --- Move to the middle of the picker
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_to_middle = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_selection(
@@ -122,7 +125,7 @@ actions.move_to_middle = function(prompt_bufnr)
 end
 
 --- Move to the bottom of the picker
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.move_to_bottom = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_selection(
@@ -131,21 +134,21 @@ actions.move_to_bottom = function(prompt_bufnr)
 end
 
 --- Add current entry to multi select
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.add_selection = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:add_selection(current_picker:get_selection_row())
 end
 
 --- Remove current entry from multi select
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.remove_selection = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:remove_selection(current_picker:get_selection_row())
 end
 
 --- Toggle current entry status for multi select
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.toggle_selection = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:toggle_selection(current_picker:get_selection_row())
@@ -153,7 +156,7 @@ end
 
 --- Multi select all entries.
 ---@note selected entries may include results not visible in the results pop up.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_all = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   action_utils.map_entries(prompt_bufnr, function(entry, _, row)
@@ -162,7 +165,7 @@ actions.select_all = function(prompt_bufnr)
       if current_picker:can_select_row(row) then
         local caret = current_picker:update_prefix(entry, row)
         if current_picker._selection_entry == entry and current_picker._selection_row == row then
-          current_picker.highlighter:hi_selection(row, caret:match "(.*%S)")
+          current_picker.highlighter:hi_selection(row, caret:match("(.*%S)"))
         end
         current_picker.highlighter:hi_multiselect(row, current_picker._multi:is_selected(entry))
       end
@@ -172,7 +175,7 @@ actions.select_all = function(prompt_bufnr)
 end
 
 --- Drop all entries from the current multi selection.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.drop_all = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   action_utils.map_entries(prompt_bufnr, function(entry, _, row)
@@ -180,7 +183,7 @@ actions.drop_all = function(prompt_bufnr)
     if current_picker:can_select_row(row) then
       local caret = current_picker:update_prefix(entry, row)
       if current_picker._selection_entry == entry and current_picker._selection_row == row then
-        current_picker.highlighter:hi_selection(row, caret:match "(.*%S)")
+        current_picker.highlighter:hi_selection(row, caret:match("(.*%S)"))
       end
       current_picker.highlighter:hi_multiselect(row, current_picker._multi:is_selected(entry))
     end
@@ -190,7 +193,7 @@ end
 
 --- Toggle multi selection for all entries.
 ---@note toggled entries may include results not visible in the results pop up.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.toggle_all = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   action_utils.map_entries(prompt_bufnr, function(entry, _, row)
@@ -198,7 +201,7 @@ actions.toggle_all = function(prompt_bufnr)
     if current_picker:can_select_row(row) then
       local caret = current_picker:update_prefix(entry, row)
       if current_picker._selection_entry == entry and current_picker._selection_row == row then
-        current_picker.highlighter:hi_selection(row, caret:match "(.*%S)")
+        current_picker.highlighter:hi_selection(row, caret:match("(.*%S)"))
       end
       current_picker.highlighter:hi_multiselect(row, current_picker._multi:is_selected(entry))
     end
@@ -207,65 +210,65 @@ actions.toggle_all = function(prompt_bufnr)
 end
 
 --- Scroll the preview window up
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.preview_scrolling_up = function(prompt_bufnr)
   action_set.scroll_previewer(prompt_bufnr, -1)
 end
 
 --- Scroll the preview window down
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.preview_scrolling_down = function(prompt_bufnr)
   action_set.scroll_previewer(prompt_bufnr, 1)
 end
 
 --- Scroll the preview window to the left
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.preview_scrolling_left = function(prompt_bufnr)
   action_set.scroll_horizontal_previewer(prompt_bufnr, -1)
 end
 
 --- Scroll the preview window to the right
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.preview_scrolling_right = function(prompt_bufnr)
   action_set.scroll_horizontal_previewer(prompt_bufnr, 1)
 end
 
 --- Scroll the results window up
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.results_scrolling_up = function(prompt_bufnr)
   action_set.scroll_results(prompt_bufnr, -1)
 end
 
 --- Scroll the results window down
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.results_scrolling_down = function(prompt_bufnr)
   action_set.scroll_results(prompt_bufnr, 1)
 end
 
 --- Scroll the results window to the left
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.results_scrolling_left = function(prompt_bufnr)
   action_set.scroll_horizontal_results(prompt_bufnr, -1)
 end
 
 --- Scroll the results window to the right
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.results_scrolling_right = function(prompt_bufnr)
   action_set.scroll_horizontal_results(prompt_bufnr, 1)
 end
 
 --- Center the cursor in the window, can be used after selecting a file to edit
 --- You can just map `actions.select_default + actions.center`
----@param prompt_bufnr number: The prompt bufnr
-actions.center = function(prompt_bufnr)
-  vim.cmd ":normal! zz"
+---@param prompt_bufnr integer: The prompt bufnr
+actions.center = function(_prompt_bufnr)
+  vim.cmd.normal({ "zz", bang = true })
 end
 
 --- Perform default action on selection, usually something like<br>
 --- `:edit <selection>`
 ---
 --- i.e. open the selection in the current buffer
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_default = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -277,7 +280,7 @@ actions.select_default = {
 ---`:new <selection>`
 ---
 --- i.e. open the selection in a new horizontal split
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_horizontal = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -289,7 +292,7 @@ actions.select_horizontal = {
 ---`:vnew <selection>`
 ---
 --- i.e. open the selection in a new vertical split
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_vertical = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -301,7 +304,7 @@ actions.select_vertical = {
 ---`:tabedit <selection>`
 ---
 --- i.e. open the selection in a new tab
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_tab = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -313,7 +316,7 @@ actions.select_tab = {
 ---`:drop <selection>`
 ---
 --- i.e. open the selection in a window
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_drop = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -325,7 +328,7 @@ actions.select_drop = {
 ---`:tab drop <selection>`
 ---
 --- i.e. open the selection in a new tab
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.select_tab_drop = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -338,40 +341,42 @@ actions.select_tab_drop = {
 
 --- Perform file edit on selection, usually something like<br>
 --- `:edit <selection>`
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.file_edit = function(prompt_bufnr)
   return action_set.edit(prompt_bufnr, "edit")
 end
 
 --- Perform file split on selection, usually something like<br>
 --- `:new <selection>`
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.file_split = function(prompt_bufnr)
   return action_set.edit(prompt_bufnr, "new")
 end
 
 --- Perform file vsplit on selection, usually something like<br>
 --- `:vnew <selection>`
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.file_vsplit = function(prompt_bufnr)
   return action_set.edit(prompt_bufnr, "vnew")
 end
 
 --- Perform file tab on selection, usually something like<br>
 --- `:tabedit <selection>`
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.file_tab = function(prompt_bufnr)
   return action_set.edit(prompt_bufnr, "tabedit")
 end
 
+--- Accept the completion of the popup menu if it is visible (`<C-y>`)
+---@param _ integer: The prompt bufnr
 actions.close_pum = function(_)
-  if 0 ~= vim.fn.pumvisible() then
-    api.nvim_feedkeys(api.nvim_replace_termcodes("<c-y>", true, true, true), "n", true)
+  if 0 ~= fn.pumvisible() then
+    api.nvim_feedkeys(vim.keycode("<C-y>"), "n", true)
   end
 end
 
 --- Close the Telescope window, usually used within an action
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.close = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
   local original_win_id = picker.original_win_id
@@ -389,14 +394,14 @@ end
 --- Close the Telescope window, usually used within an action<br>
 --- Deprecated and no longer needed, does the same as |telescope.actions.close|. Might be removed in the future
 ---@deprecated
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions._close = function(prompt_bufnr)
   actions.close(prompt_bufnr)
 end
 
 local set_edit_line = function(prompt_bufnr, fname, prefix, postfix)
-  postfix = utils.if_nil(postfix, "")
-  postfix = api.nvim_replace_termcodes(postfix, true, false, true)
+  postfix = vim.nonnil(postfix, "")
+  postfix = vim.keycode(postfix)
   local selection = action_state.get_selected_entry()
   if selection == nil then
     utils.__warn_no_selection(fname)
@@ -407,67 +412,62 @@ local set_edit_line = function(prompt_bufnr, fname, prefix, postfix)
 end
 
 --- Set a value in the command line and don't run it, making it editable.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.edit_command_line = function(prompt_bufnr)
   set_edit_line(prompt_bufnr, "actions.edit_command_line", ":")
 end
 
 --- Set a value in the command line and run it
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.set_command_line = function(prompt_bufnr)
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.set_command_line"
+    utils.__warn_no_selection("actions.set_command_line")
     return
   end
   actions.close(prompt_bufnr)
-  vim.fn.histadd("cmd", selection.value)
+  fn.histadd("cmd", selection.value)
   vim.cmd(selection.value)
 end
 
 --- Set a value in the search line and don't search for it, making it editable.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.edit_search_line = function(prompt_bufnr)
   set_edit_line(prompt_bufnr, "actions.edit_search_line", "/")
 end
 
 --- Set a value in the search line and search for it
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.set_search_line = function(prompt_bufnr)
   set_edit_line(prompt_bufnr, "actions.set_search_line", "/", "<CR>")
 end
 
 --- Edit a register
----@param prompt_bufnr number: The prompt bufnr
-actions.edit_register = function(prompt_bufnr)
+---@param prompt_bufnr integer: The prompt bufnr
+actions.edit_register = function(_prompt_bufnr)
   local selection = action_state.get_selected_entry()
-  local picker = action_state.get_current_picker(prompt_bufnr)
-
-  vim.fn.inputsave()
-  local updated_value = vim.fn.input("Edit [" .. selection.value .. "] ❯ ", selection.content)
-  vim.fn.inputrestore()
-  if updated_value ~= selection.content then
-    vim.fn.setreg(selection.value, updated_value)
-    selection.content = updated_value
+  if selection == nil then
+    utils.__warn_no_selection("actions.edit_register")
+    return
   end
 
-  -- update entry in results table
-  -- TODO: find way to redraw finder content
-  for _, v in pairs(picker.finder.results) do
-    if v == selection then
-      v.content = updated_value
-    end
+  fn.inputsave()
+  local updated_value = fn.input("Edit [" .. selection.value .. "] ❯ ", selection.content)
+  fn.inputrestore()
+  if updated_value ~= selection.content then
+    fn.setreg(selection.value, updated_value)
+    selection.content = updated_value
   end
 end
 
 --- Paste the selected register into the buffer
 ---
 --- Note: only meant to be used inside builtin.registers
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.paste_register = function(prompt_bufnr)
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.paste_register"
+    utils.__warn_no_selection("actions.paste_register")
     return
   end
 
@@ -480,9 +480,14 @@ actions.paste_register = function(prompt_bufnr)
 end
 
 --- Insert a symbol into the current buffer (while switching to normal mode)
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.insert_symbol = function(prompt_bufnr)
-  local symbol = action_state.get_selected_entry().value[1]
+  local selection = action_state.get_selected_entry()
+  if selection == nil then
+    utils.__warn_no_selection("actions.insert_symbol")
+    return
+  end
+  local symbol = selection.value[1]
   actions.close(prompt_bufnr)
   vim.schedule(function()
     api.nvim_put({ symbol }, "", true, true)
@@ -490,54 +495,35 @@ actions.insert_symbol = function(prompt_bufnr)
 end
 
 --- Insert a symbol into the current buffer and keeping the insert mode.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.insert_symbol_i = function(prompt_bufnr)
-  local symbol = action_state.get_selected_entry().value[1]
+  local selection = action_state.get_selected_entry()
+  if selection == nil then
+    utils.__warn_no_selection("actions.insert_symbol_i")
+    return
+  end
+  local symbol = selection.value[1]
   actions.close(prompt_bufnr)
   vim.schedule(function()
-    vim.cmd [[startinsert]]
+    vim.cmd.startinsert()
     api.nvim_put({ symbol }, "", true, true)
   end)
 end
 
--- TODO: Think about how to do this.
-actions.insert_value = function(prompt_bufnr)
-  local selection = action_state.get_selected_entry()
-  if selection == nil then
-    utils.__warn_no_selection "actions.insert_value"
-    return
-  end
-
-  vim.schedule(function()
-    actions.close(prompt_bufnr)
-  end)
-
-  return selection.value
-end
-
 --- Ask user to confirm an action
 ---@param prompt string: The prompt for confirmation
----@param default_value string: The default value of user input
----@param yes_values table: List of positive user confirmations ({"y", "yes"} by default)
+---@param default_value? string: The default value of user input
+---@param yes_values? string[]: List of positive user confirmations ({"y", "yes"} by default)
 ---@return boolean: Whether user confirmed the prompt
 local function ask_to_confirm(prompt, default_value, yes_values)
   yes_values = yes_values or { "y", "yes" }
   default_value = default_value or ""
-  local confirmation = vim.fn.input(prompt, default_value)
-  confirmation = string.lower(confirmation)
-  if string.len(confirmation) == 0 then
-    return false
-  end
-  for _, v in pairs(yes_values) do
-    if v == confirmation then
-      return true
-    end
-  end
-  return false
+  local confirmation = string.lower(fn.input(prompt, default_value))
+  return vim.tbl_contains(yes_values, confirmation)
 end
 
 --- Create and checkout a new git branch if it doesn't already exist
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_create_branch = function(prompt_bufnr)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local new_branch = action_state.get_current_line()
@@ -572,22 +558,22 @@ actions.git_create_branch = function(prompt_bufnr)
           new_branch,
           table.concat(stderr, " ")
         ),
-        level = "INFO",
+        level = "ERROR",
       })
     end
   end
 end
 
 --- Applies an existing git stash
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_apply_stash = function(prompt_bufnr)
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_apply_stash"
+    utils.__warn_no_selection("actions.git_apply_stash")
     return
   end
   actions.close(prompt_bufnr)
-  local _, ret, stderr = utils.get_os_command_output { "git", "stash", "apply", "--index", selection.value }
+  local _, ret, stderr = utils.get_os_command_output({ "git", "stash", "apply", "--index", selection.value })
   if ret == 0 then
     utils.notify("actions.git_apply_stash", {
       msg = string.format("applied: '%s' ", selection.value),
@@ -602,12 +588,12 @@ actions.git_apply_stash = function(prompt_bufnr)
 end
 
 --- Checkout an existing git branch
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_checkout = function(prompt_bufnr)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_checkout"
+    utils.__warn_no_selection("actions.git_checkout")
     return
   end
   actions.close(prompt_bufnr)
@@ -617,7 +603,7 @@ actions.git_checkout = function(prompt_bufnr)
       msg = string.format("Checked out: %s", selection.value),
       level = "INFO",
     })
-    vim.cmd "checktime"
+    vim.cmd.checktime()
   else
     utils.notify("actions.git_checkout", {
       msg = string.format(
@@ -633,12 +619,12 @@ end
 --- Switch to git branch.<br>
 --- If the branch already exists in local, switch to that.
 --- If the branch is only in remote, create new branch tracking remote and switch to new one.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_switch_branch = function(prompt_bufnr)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_switch_branch"
+    utils.__warn_no_selection("actions.git_switch_branch")
     return
   end
   actions.close(prompt_bufnr)
@@ -666,16 +652,16 @@ actions.git_switch_branch = function(prompt_bufnr)
 end
 
 --- Action to rename selected git branch
---- @param prompt_bufnr number: The prompt bufnr
+--- @param prompt_bufnr integer: The prompt bufnr
 actions.git_rename_branch = function(prompt_bufnr)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_rename_branch"
+    utils.__warn_no_selection("actions.git_rename_branch")
     return
   end
   -- Keeps the selected branch name for the input that asks for the new branch name
-  local new_branch = vim.fn.input("New branch name: ", selection.value)
+  local new_branch = fn.input("New branch name: ", selection.value)
   if new_branch == "" then
     utils.notify("actions.git_rename_branch", {
       msg = "Missing the new branch name",
@@ -740,8 +726,8 @@ local function make_git_branch_action(opts)
 end
 
 --- Tell git to track the currently selected remote branch in Telescope
----@param prompt_bufnr number: The prompt bufnr
-actions.git_track_branch = make_git_branch_action {
+---@param prompt_bufnr integer: The prompt bufnr
+actions.git_track_branch = make_git_branch_action({
   should_confirm = false,
   action_name = "actions.git_track_branch",
   success_message = "Tracking branch: %s",
@@ -749,10 +735,10 @@ actions.git_track_branch = make_git_branch_action {
   command = function(branch_name)
     return { "git", "checkout", "--track", branch_name }
   end,
-}
+})
 
 --- Delete all currently selected branches
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_delete_branch = function(prompt_bufnr)
   local confirmation = ask_to_confirm("Do you really want to delete the selected branches? [Y/n] ", "y")
   if not confirmation then
@@ -767,7 +753,6 @@ actions.git_delete_branch = function(prompt_bufnr)
   local action_name = "actions.git_delete_branch"
   picker:delete_selection(function(selection)
     local branch = selection.value
-    print("Deleting branch " .. branch)
     local _, ret, stderr = utils.get_os_command_output({ "git", "branch", "-D", branch }, picker.cwd)
     if ret == 0 then
       utils.notify(action_name, {
@@ -785,8 +770,8 @@ actions.git_delete_branch = function(prompt_bufnr)
 end
 
 --- Merge the currently selected branch
----@param prompt_bufnr number: The prompt bufnr
-actions.git_merge_branch = make_git_branch_action {
+---@param prompt_bufnr integer: The prompt bufnr
+actions.git_merge_branch = make_git_branch_action({
   should_confirm = true,
   action_name = "actions.git_merge_branch",
   confirmation_question = "Do you really want to merge branch %s? [Y/n] ",
@@ -795,11 +780,11 @@ actions.git_merge_branch = make_git_branch_action {
   command = function(branch_name)
     return { "git", "merge", branch_name }
   end,
-}
+})
 
 --- Rebase to selected git branch
----@param prompt_bufnr number: The prompt bufnr
-actions.git_rebase_branch = make_git_branch_action {
+---@param prompt_bufnr integer: The prompt bufnr
+actions.git_rebase_branch = make_git_branch_action({
   should_confirm = true,
   action_name = "actions.git_rebase_branch",
   confirmation_question = "Do you really want to rebase branch %s? [Y/n] ",
@@ -808,13 +793,13 @@ actions.git_rebase_branch = make_git_branch_action {
   command = function(branch_name)
     return { "git", "rebase", branch_name }
   end,
-}
+})
 
 local git_reset_branch = function(prompt_bufnr, mode)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_reset_branch"
+    utils.__warn_no_selection("actions.git_reset_branch")
     return
   end
 
@@ -844,45 +829,45 @@ local git_reset_branch = function(prompt_bufnr, mode)
 end
 
 --- Reset to selected git commit using mixed mode
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_reset_mixed = function(prompt_bufnr)
   git_reset_branch(prompt_bufnr, "--mixed")
 end
 
 --- Reset to selected git commit using soft mode
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_reset_soft = function(prompt_bufnr)
   git_reset_branch(prompt_bufnr, "--soft")
 end
 
 --- Reset to selected git commit using hard mode
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_reset_hard = function(prompt_bufnr)
   git_reset_branch(prompt_bufnr, "--hard")
 end
 
 --- Checkout a specific file for a given sha
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_checkout_current_buffer = function(prompt_bufnr)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_checkout_current_buffer"
+    utils.__warn_no_selection("actions.git_checkout_current_buffer")
 
     return
   end
   actions.close(prompt_bufnr)
   utils.get_os_command_output({ "git", "checkout", selection.value, "--", selection.current_file }, cwd)
-  vim.cmd "checktime"
+  vim.cmd.checktime()
 end
 
 --- Stage/unstage selected file
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.git_staging_toggle = function(prompt_bufnr)
   local cwd = action_state.get_current_picker(prompt_bufnr).cwd
   local selection = action_state.get_selected_entry()
   if selection == nil then
-    utils.__warn_no_selection "actions.git_staging_toggle"
+    utils.__warn_no_selection("actions.git_staging_toggle")
     return
   end
   if selection.status:sub(2) == " " then
@@ -906,8 +891,8 @@ local entry_to_qf = function(entry)
   return {
     bufnr = entry.bufnr,
     filename = from_entry.path(entry, false, false),
-    lnum = utils.if_nil(entry.lnum, 1),
-    col = utils.if_nil(entry.col, 1),
+    lnum = vim.nonnil(entry.lnum, 1),
+    col = vim.nonnil(entry.col, 1),
     text = text,
     type = entry.qf_type,
   }
@@ -926,11 +911,11 @@ local send_selected_to_qf = function(prompt_bufnr, mode, target)
 
   api.nvim_exec_autocmds("QuickFixCmdPre", {})
   if target == "loclist" then
-    vim.fn.setloclist(picker.original_win_id, qf_entries, mode)
+    fn.setloclist(picker.original_win_id, qf_entries, mode)
   else
     local qf_title = string.format([[%s (%s)]], picker.prompt_title, prompt)
-    vim.fn.setqflist(qf_entries, mode)
-    vim.fn.setqflist({}, "a", { title = qf_title })
+    fn.setqflist(qf_entries, mode)
+    fn.setqflist({}, "a", { title = qf_title })
   end
   api.nvim_exec_autocmds("QuickFixCmdPost", {})
 end
@@ -950,17 +935,17 @@ local send_all_to_qf = function(prompt_bufnr, mode, target)
   api.nvim_exec_autocmds("QuickFixCmdPre", {})
   local qf_title = string.format([[%s (%s)]], picker.prompt_title, prompt)
   if target == "loclist" then
-    vim.fn.setloclist(picker.original_win_id, qf_entries, mode)
-    vim.fn.setloclist(picker.original_win_id, {}, "a", { title = qf_title })
+    fn.setloclist(picker.original_win_id, qf_entries, mode)
+    fn.setloclist(picker.original_win_id, {}, "a", { title = qf_title })
   else
-    vim.fn.setqflist(qf_entries, mode)
-    vim.fn.setqflist({}, "a", { title = qf_title })
+    fn.setqflist(qf_entries, mode)
+    fn.setqflist({}, "a", { title = qf_title })
   end
   api.nvim_exec_autocmds("QuickFixCmdPost", {})
 end
 
 --- Sends the selected entries to the quickfix list, replacing the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.send_selected_to_qflist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -968,7 +953,7 @@ actions.send_selected_to_qflist = {
   end,
 }
 --- Adds the selected entries to the quickfix list, keeping the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.add_selected_to_qflist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -976,7 +961,7 @@ actions.add_selected_to_qflist = {
   end,
 }
 --- Sends all entries to the quickfix list, replacing the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.send_to_qflist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -984,7 +969,7 @@ actions.send_to_qflist = {
   end,
 }
 --- Adds all entries to the quickfix list, keeping the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.add_to_qflist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -992,7 +977,7 @@ actions.add_to_qflist = {
   end,
 }
 --- Sends the selected entries to the location list, replacing the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.send_selected_to_loclist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1000,7 +985,7 @@ actions.send_selected_to_loclist = {
   end,
 }
 --- Adds the selected entries to the location list, keeping the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.add_selected_to_loclist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1008,7 +993,7 @@ actions.add_selected_to_loclist = {
   end,
 }
 --- Sends all entries to the location list, replacing the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.send_to_loclist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1016,7 +1001,7 @@ actions.send_to_loclist = {
   end,
 }
 --- Adds all entries to the location list, keeping the previous entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.add_to_loclist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1035,7 +1020,7 @@ end
 
 --- Sends the selected entries to the quickfix list, replacing the previous entries.
 --- If no entry was selected, sends all entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.smart_send_to_qflist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1044,7 +1029,7 @@ actions.smart_send_to_qflist = {
 }
 --- Adds the selected entries to the quickfix list, keeping the previous entries.
 --- If no entry was selected, adds all entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.smart_add_to_qflist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1053,7 +1038,7 @@ actions.smart_add_to_qflist = {
 }
 --- Sends the selected entries to the location list, replacing the previous entries.
 --- If no entry was selected, sends all entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.smart_send_to_loclist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1062,7 +1047,7 @@ actions.smart_send_to_loclist = {
 }
 --- Adds the selected entries to the location list, keeping the previous entries.
 --- If no entry was selected, adds all entries.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.smart_add_to_loclist = {
   pre = append_to_history,
   action = function(prompt_bufnr)
@@ -1070,7 +1055,7 @@ actions.smart_add_to_loclist = {
   end,
 }
 --- Open completion menu containing the tags which can be used to filter the results in a faster way
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.complete_tag = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   local tags = current_picker.sorter.tags
@@ -1117,11 +1102,11 @@ actions.complete_tag = function(prompt_bufnr)
 
   -- incremental completion by substituting string starting from col - #line byte offset
   local col = api.nvim_win_get_cursor(0)[2] + 1
-  vim.fn.complete(col - #line, filtered_tags)
+  fn.complete(col - #line, filtered_tags)
 end
 
 --- Cycle to the next search prompt in the history
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.cycle_history_next = function(prompt_bufnr)
   local history = action_state.get_current_history()
   local current_picker = action_state.get_current_picker(prompt_bufnr)
@@ -1139,7 +1124,7 @@ actions.cycle_history_next = function(prompt_bufnr)
 end
 
 --- Cycle to the previous search prompt in the history
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.cycle_history_prev = function(prompt_bufnr)
   local history = action_state.get_current_history()
   local current_picker = action_state.get_current_picker(prompt_bufnr)
@@ -1157,20 +1142,20 @@ end
 
 --- Open the quickfix list. It makes sense to use this in combination with one of the send_to_qflist actions
 --- `actions.smart_send_to_qflist + actions.open_qflist`
----@param prompt_bufnr number: The prompt bufnr
-actions.open_qflist = function(prompt_bufnr)
-  vim.cmd [[botright copen]]
+---@param prompt_bufnr integer: The prompt bufnr
+actions.open_qflist = function(_prompt_bufnr)
+  vim.cmd.copen({ mods = { split = "botright" } })
 end
 
 --- Open the location list. It makes sense to use this in combination with one of the send_to_loclist actions
---- `actions.smart_send_to_qflist + actions.open_qflist`
----@param prompt_bufnr number: The prompt bufnr
-actions.open_loclist = function(prompt_bufnr)
-  vim.cmd [[lopen]]
+--- `actions.smart_send_to_loclist + actions.open_loclist`
+---@param prompt_bufnr integer: The prompt bufnr
+actions.open_loclist = function(_prompt_bufnr)
+  vim.cmd.lopen()
 end
 
 --- Delete the selected buffer or all the buffers selected using multi selection.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.delete_buffer = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
 
@@ -1182,9 +1167,9 @@ actions.delete_buffer = function(prompt_bufnr)
     -- according to bdelete behavior
     if ok and selection.bufnr == current_picker.original_bufnr then
       if api.nvim_win_is_valid(current_picker.original_win_id) then
-        local jumplist = vim.fn.getjumplist(current_picker.original_win_id)[1]
+        local jumplist = fn.getjumplist(current_picker.original_win_id)[1]
         for i = #jumplist, 1, -1 do
-          if jumplist[i].bufnr ~= selection.bufnr and vim.fn.bufloaded(jumplist[i].bufnr) == 1 then
+          if jumplist[i].bufnr ~= selection.bufnr and api.nvim_buf_is_loaded(jumplist[i].bufnr) then
             api.nvim_win_set_buf(current_picker.original_win_id, jumplist[i].bufnr)
             current_picker.original_bufnr = jumplist[i].bufnr
             return ok
@@ -1200,7 +1185,7 @@ actions.delete_buffer = function(prompt_bufnr)
       end
 
       -- window of the selected buffer got wiped, switch to first valid window
-      local win_id = vim.fn.win_getid(1, current_picker.original_tabpage)
+      local win_id = fn.win_getid(1, current_picker.original_tabpage)
       current_picker.original_win_id = win_id
       current_picker.original_bufnr = api.nvim_win_get_buf(win_id)
     end
@@ -1210,25 +1195,25 @@ end
 
 --- Cycle to the next previewer if there is one available.<br>
 --- This action is not mapped on default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.cycle_previewers_next = function(prompt_bufnr)
   action_state.get_current_picker(prompt_bufnr):cycle_previewers(1)
 end
 
 --- Cycle to the previous previewer if there is one available.<br>
 --- This action is not mapped on default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.cycle_previewers_prev = function(prompt_bufnr)
   action_state.get_current_picker(prompt_bufnr):cycle_previewers(-1)
 end
 
---- Removes the selected picker in |builtin.pickers|.<br>
---- This action is not mapped by default and only intended for |builtin.pickers|.
----@param prompt_bufnr number: The prompt bufnr
+--- Removes the selected picker in |telescope.builtin.pickers()|.<br>
+--- It is mapped to `<C-x>` in |telescope.builtin.pickers()| and only intended for that picker.
+---@param prompt_bufnr integer: The prompt bufnr
 actions.remove_selected_picker = function(prompt_bufnr)
   local curr_picker = action_state.get_current_picker(prompt_bufnr)
   local curr_entry = action_state.get_selected_entry()
-  local cached_pickers = state.get_global_key "cached_pickers"
+  local cached_pickers = state.get_global_key("cached_pickers")
 
   if not curr_entry then
     return
@@ -1251,40 +1236,38 @@ actions.remove_selected_picker = function(prompt_bufnr)
 end
 
 --- Display the keymaps of registered actions similar to which-key.nvim.<br>
----@note The defaults can be overridden via |action_generate.which_key|.
----@param prompt_bufnr number: The prompt bufnr
+---@note The defaults can be overridden via |telescope.actions_generate.which_key()|.
+---@param prompt_bufnr integer: The prompt bufnr
 actions.which_key = function(prompt_bufnr, opts)
   opts = opts or {}
-  opts.max_height = utils.if_nil(opts.max_height, 0.4)
-  opts.only_show_current_mode = utils.if_nil(opts.only_show_current_mode, true)
-  opts.mode_width = utils.if_nil(opts.mode_width, 1)
-  opts.keybind_width = utils.if_nil(opts.keybind_width, 7)
-  opts.name_width = utils.if_nil(opts.name_width, 30)
-  opts.line_padding = utils.if_nil(opts.line_padding, 1)
-  opts.separator = utils.if_nil(opts.separator, " -> ")
-  opts.close_with_action = utils.if_nil(opts.close_with_action, true)
-  opts.normal_hl = utils.if_nil(opts.normal_hl, "TelescopePrompt")
-  opts.border_hl = utils.if_nil(opts.border_hl, "TelescopePromptBorder")
-  opts.winblend = utils.if_nil(opts.winblend, conf.winblend)
+  opts.max_height = vim.nonnil(opts.max_height, 0.4)
+  opts.only_show_current_mode = vim.nonnil(opts.only_show_current_mode, true)
+  opts.mode_width = vim.nonnil(opts.mode_width, 1)
+  opts.keybind_width = vim.nonnil(opts.keybind_width, 7)
+  opts.name_width = vim.nonnil(opts.name_width, 30)
+  opts.line_padding = vim.nonnil(opts.line_padding, 1)
+  opts.separator = vim.nonnil(opts.separator, " -> ")
+  opts.close_with_action = vim.nonnil(opts.close_with_action, true)
+  opts.normal_hl = vim.nonnil(opts.normal_hl, "TelescopePrompt")
+  opts.border_hl = vim.nonnil(opts.border_hl, "TelescopePromptBorder")
+  opts.winblend = vim.nonnil(opts.winblend, conf.winblend)
   if type(opts.winblend) == "function" then
     opts.winblend = opts.winblend()
   end
-  opts.zindex = utils.if_nil(opts.zindex, 100)
-  opts.column_padding = utils.if_nil(opts.column_padding, "  ")
+  opts.zindex = vim.nonnil(opts.zindex, 100)
+  opts.column_padding = vim.nonnil(opts.column_padding, "  ")
 
   -- Assigning into 'opts.column_indent' would override a number with a string and
   -- cause issues with subsequent calls, keep a local copy of the string instead
-  local column_indent = table.concat(utils.repeated_table(utils.if_nil(opts.column_indent, 4), " "))
+  local column_indent = string.rep(" ", vim.nonnil(opts.column_indent, 4))
 
   -- close on repeated keypress
   local km_bufs = (function()
     local ret = {}
     local bufs = api.nvim_list_bufs()
     for _, buf in ipairs(bufs) do
-      for _, bufname in ipairs { "_TelescopeWhichKey", "_TelescopeWhichKeyBorder" } do
-        if string.find(api.nvim_buf_get_name(buf), bufname) then
-          table.insert(ret, buf)
-        end
+      if string.find(api.nvim_buf_get_name(buf), "_TelescopeWhichKey") then
+        table.insert(ret, buf)
       end
     end
     return ret
@@ -1292,7 +1275,7 @@ actions.which_key = function(prompt_bufnr, opts)
   if not vim.tbl_isempty(km_bufs) then
     for _, buf in ipairs(km_bufs) do
       utils.buf_delete(buf)
-      local win_ids = vim.fn.win_findbuf(buf)
+      local win_ids = fn.win_findbuf(buf)
       for _, win_id in ipairs(win_ids) do
         pcall(api.nvim_win_close, win_id, true)
       end
@@ -1300,21 +1283,21 @@ actions.which_key = function(prompt_bufnr, opts)
     return
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = opts.separator,
     items = {
       { width = opts.mode_width },
       { width = opts.keybind_width },
       { width = opts.name_width },
     },
-  }
+  })
 
   local make_display = function(mapping)
-    return displayer {
-      { mapping.mode, utils.if_nil(opts.mode_hl, "TelescopeResultsConstant") },
-      { mapping.keybind, utils.if_nil(opts.keybind_hl, "TelescopeResultsVariable") },
-      { mapping.name, utils.if_nil(opts.name_hl, "TelescopeResultsFunction") },
-    }
+    return displayer({
+      { mapping.mode, vim.nonnil(opts.mode_hl, "TelescopeResultsConstant") },
+      { mapping.keybind, vim.nonnil(opts.keybind_hl, "TelescopeResultsVariable") },
+      { mapping.name, vim.nonnil(opts.name_hl, "TelescopeResultsFunction") },
+    })
   end
 
   local mappings = {}
@@ -1335,18 +1318,8 @@ actions.which_key = function(prompt_bufnr, opts)
   end
 
   table.sort(mappings, function(x, y)
-    if x.name < y.name then
-      return true
-    elseif x.name == y.name then
-      -- show normal mode as the standard mode first
-      if x.mode > y.mode then
-        return true
-      else
-        return false
-      end
-    else
-      return false
-    end
+    -- show normal mode as the standard mode first
+    return x.name < y.name or (x.name == y.name and x.mode > y.mode)
   end)
 
   local entry_width = #opts.column_padding
@@ -1358,7 +1331,7 @@ actions.which_key = function(prompt_bufnr, opts)
   opts.num_rows =
     math.min(math.ceil(#mappings / num_total_columns), resolver.resolve_height(opts.max_height)(_, _, vim.o.lines))
   local total_available_entries = opts.num_rows * num_total_columns
-  local winheight = opts.num_rows + 2 * opts.line_padding
+  local winheight = opts.num_rows + 2 * opts.line_padding --[[@as integer]]
 
   -- place hints at top or bottom relative to prompt
   local win_central_row = function(win_nr)
@@ -1374,38 +1347,42 @@ actions.which_key = function(prompt_bufnr, opts)
 
   local modes = { n = "Normal", i = "Insert" }
   local title_mode = opts.only_show_current_mode and modes[mode] .. " Mode " or ""
-  local title_text = title_mode .. "Keymaps"
-  local popup_opts = {
+  local title_text = " " .. title_mode .. "Keymaps "
+  -- full-width window at the bottom (border line and title above) or at the top (below)
+  local km_buf = api.nvim_create_buf(false, true)
+  vim.bo[km_buf].bufhidden = "wipe"
+  local km_win_id = api.nvim_open_win(km_buf, false, {
     relative = "editor",
-    enter = false,
-    minwidth = vim.o.columns,
-    maxwidth = vim.o.columns,
-    minheight = winheight,
-    maxheight = winheight,
-    line = prompt_pos == true and vim.o.lines - winheight + 1 or 1,
+    style = "minimal",
+    width = vim.o.columns,
+    height = winheight,
+    row = prompt_pos and vim.o.lines - winheight - 1 or 0,
     col = 0,
-    border = { prompt_pos and 1 or 0, 0, not prompt_pos and 1 or 0, 0 },
-    borderchars = { prompt_pos and "─" or " ", "", not prompt_pos and "─" or " ", "", "", "", "", "" },
+    border = prompt_pos and { "", "─", "", "", "", "", "", "" } or { "", "", "", "", "", "─", "", "" },
+    title = prompt_pos and title_text or nil,
+    title_pos = prompt_pos and "center" or nil,
+    footer = not prompt_pos and title_text or nil,
+    footer_pos = not prompt_pos and "center" or nil,
+    focusable = false,
     noautocmd = true,
-    title = { { text = title_text, pos = prompt_pos and "N" or "S" } },
     zindex = opts.zindex,
-  }
-  local km_win_id, km_opts = popup.create("", popup_opts)
-  local km_buf = api.nvim_win_get_buf(km_win_id)
+  })
   api.nvim_buf_set_name(km_buf, "_TelescopeWhichKey")
-  api.nvim_buf_set_name(km_opts.border.bufnr, "_TelescopeTelescopeWhichKeyBorder")
-  vim.wo[km_win_id].winhl = "Normal:" .. opts.normal_hl
-  vim.wo[km_opts.border.win_id].winhl = "Normal:" .. opts.border_hl
+  vim.wo[km_win_id].winhl = ("Normal:%s,FloatBorder:%s,FloatTitle:%s,FloatFooter:%s"):format(
+    opts.normal_hl,
+    opts.border_hl,
+    opts.border_hl,
+    opts.border_hl
+  )
   vim.wo[km_win_id].winblend = opts.winblend
   vim.wo[km_win_id].foldenable = false
 
   api.nvim_create_autocmd("BufLeave", {
-    buffer = km_buf,
+    buf = km_buf,
     once = true,
     callback = function()
       pcall(api.nvim_win_close, km_win_id, true)
-      pcall(api.nvim_win_close, km_opts.border.win_id, true)
-      require("telescope.utils").buf_delete(km_buf)
+      utils.buf_delete(km_buf)
     end,
   })
 
@@ -1417,7 +1394,7 @@ actions.which_key = function(prompt_bufnr, opts)
     utils.repeated_table(opts.num_rows + 2 * opts.line_padding, column_indent)
   )
 
-  local keymap_highlights = api.nvim_create_namespace "telescope_whichkey"
+  local keymap_highlights = api.nvim_create_namespace("telescope_whichkey")
   local highlights = {}
   for index, mapping in ipairs(mappings) do
     local row = utils.cycle(index, opts.num_rows) - 1 + opts.line_padding
@@ -1439,13 +1416,13 @@ actions.which_key = function(prompt_bufnr, opts)
     local row_ = highlight_tbl.row
     local col = highlight_tbl.col
     for _, hl_block in ipairs(highlight) do
-      vim.hl.range(
-        km_buf,
-        keymap_highlights,
-        hl_block[2],
-        { row_, col + hl_block[1][1] },
-        { row_, col + hl_block[1][2] }
-      )
+      vim.hl.range(km_buf, keymap_highlights, hl_block[2], {
+        row_,
+        col + hl_block[1][1] --[[@as integer]],
+      }, {
+        row_,
+        col + hl_block[1][2] --[[@as integer]],
+      })
     end
   end
 
@@ -1461,12 +1438,11 @@ actions.which_key = function(prompt_bufnr, opts)
   vim.schedule(function()
     api.nvim_create_autocmd(close_event, {
       pattern = close_pattern,
-      buffer = close_buffer,
+      buf = close_buffer,
       once = true,
       callback = function()
         vim.schedule(function()
           pcall(api.nvim_win_close, km_win_id, true)
-          pcall(api.nvim_win_close, km_opts.border.win_id, true)
           utils.buf_delete(km_buf)
         end)
       end,
@@ -1476,47 +1452,38 @@ end
 
 --- Move from a non-fuzzy search to a fuzzy one.<br>
 --- This action is meant to be used in live_grep and lsp_dynamic_workspace_symbols
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.to_fuzzy_refine = function(prompt_bufnr)
   local line = action_state.get_current_line()
-  local opts = (function()
-    local opts = {
-      sorter = conf.generic_sorter {},
-    }
-
-    local title = action_state.get_current_picker(prompt_bufnr).prompt_title
-    if title == "Live Grep" then
-      opts.prefix = "Find Word"
-    elseif title == "LSP Dynamic Workspace Symbols" then
-      opts.prefix = "LSP Workspace Symbols"
-      opts.sorter = conf.prefilter_sorter {
-        tag = "symbol_type",
-        sorter = opts.sorter,
-      }
-    else
-      opts.prefix = "Fuzzy over"
-    end
-
-    return opts
-  end)()
+  local sorter = conf.generic_sorter({})
+  local prefix
+  local title = action_state.get_current_picker(prompt_bufnr).prompt_title
+  if title == "Live Grep" then
+    prefix = "Find Word"
+  elseif title == "LSP Dynamic Workspace Symbols" then
+    prefix = "LSP Workspace Symbols"
+    sorter = conf.prefilter_sorter({ tag = "symbol_type", sorter = sorter })
+  else
+    prefix = "Fuzzy over"
+  end
 
   require("telescope.actions.generate").refine(prompt_bufnr, {
-    prompt_title = string.format("%s (%s)", opts.prefix, line),
-    sorter = opts.sorter,
+    prompt_title = string.format("%s (%s)", prefix, line),
+    sorter = sorter,
   })
 end
 
 --- Delete the selected mark or all the marks selected using multi selection.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.delete_mark = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:delete_selection(function(selection)
     local bufname = selection.filename
-    local bufnr = vim.fn.bufnr(bufname)
+    local bufnr = fn.bufnr(bufname)
     local mark = selection.ordinal:sub(1, 1)
 
     local success
-    if mark:match "%u" then
+    if mark:match("%u") then
       success = pcall(api.nvim_del_mark, mark)
     else
       success = pcall(api.nvim_buf_del_mark, bufnr, mark)
@@ -1526,59 +1493,69 @@ actions.delete_mark = function(prompt_bufnr)
 end
 
 --- Insert the word under the cursor of the original (pre-Telescope) window
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.insert_original_cword = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_prompt(current_picker.original_cword, false)
 end
 
 --- Insert the WORD under the cursor of the original (pre-Telescope) window
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.insert_original_cWORD = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_prompt(current_picker.original_cWORD, false)
 end
 
 --- Insert the file under the cursor of the original (pre-Telescope) window
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.insert_original_cfile = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_prompt(current_picker.original_cfile, false)
 end
 
 --- Insert the line under the cursor of the original (pre-Telescope) window
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 actions.insert_original_cline = function(prompt_bufnr)
   local current_picker = action_state.get_current_picker(prompt_bufnr)
   current_picker:set_prompt(current_picker.original_cline, false)
 end
 
+--- Do nothing; map a key to this to disable it (e.g. `<C-j>` in normal mode by default)
+---@param _ integer: The prompt bufnr
 actions.nop = function(_) end
 
+--- Select the clicked result, or run |telescope.actions.select_default()| for a click into the previewer
+--- (mapped to `<LeftMouse>` by default)
+---@param prompt_bufnr integer: The prompt bufnr
 actions.mouse_click = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
 
-  local pos = vim.fn.getmousepos()
+  local pos = fn.getmousepos()
   if pos.winid == picker.results_win then
     vim.schedule(function()
       picker:set_selection(pos.line - 1)
     end)
   elseif pos.winid == picker.preview_win then
     vim.schedule(function()
-      actions.select_default(prompt_bufnr)
+      local select_default = actions.select_default --[[@as Action]] -- callable after `transform_mod`
+      select_default(prompt_bufnr)
     end)
   end
   return ""
 end
 
+--- Select the double-clicked result and run |telescope.actions.select_default()| (mapped to
+--- `<2-LeftMouse>` by default)
+---@param prompt_bufnr integer: The prompt bufnr
 actions.double_mouse_click = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
 
-  local pos = vim.fn.getmousepos()
+  local pos = fn.getmousepos()
   if pos.winid == picker.results_win then
     vim.schedule(function()
       picker:set_selection(pos.line - 1)
-      actions.select_default(prompt_bufnr)
+      local select_default = actions.select_default --[[@as Action]] -- callable after `transform_mod`
+      select_default(prompt_bufnr)
     end)
   end
   return ""

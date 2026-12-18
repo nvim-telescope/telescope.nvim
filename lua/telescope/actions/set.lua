@@ -9,12 +9,11 @@
 
 local api = vim.api
 
-local log = require "telescope.log"
-local Path = require "plenary.path"
-local state = require "telescope.state"
-local utils = require "telescope.utils"
+local log = require("telescope.log")
+local state = require("telescope.state")
+local utils = require("telescope.utils")
 
-local action_state = require "telescope.actions.state"
+local action_state = require("telescope.actions.state")
 
 local transform_mod = require("telescope.actions.mt").transform_mod
 
@@ -26,8 +25,8 @@ local action_set = setmetatable({}, {
 
 --- Move the current selection of a picker {change} rows.
 --- Handles not overflowing / underflowing the list.
----@param prompt_bufnr number: The prompt bufnr
----@param change number: The amount to shift the selection by
+---@param prompt_bufnr integer: The prompt bufnr
+---@param change integer: The amount to shift the selection by
 action_set.shift_selection = function(prompt_bufnr, change)
   local count = vim.v.count
   count = count == 0 and 1 or count
@@ -39,9 +38,8 @@ end
 --- actions by the user.
 ---
 --- By default maps to editing a file.
----@param prompt_bufnr number: The prompt bufnr
----@param type string: The type of selection to make
---          Valid types include: "default", "horizontal", "vertical", "tabedit"
+---@param prompt_bufnr integer: The prompt bufnr
+---@param type "default"|"horizontal"|"vertical"|"tab"|"drop"|"tab drop": The type of selection to make
 action_set.select = function(prompt_bufnr, type)
   return action_set.edit(prompt_bufnr, action_state.select_key_to_edit_key(type))
 end
@@ -59,6 +57,8 @@ end
 --     return action_set.edit(prompt_bufnr, action_state.select_key_to_edit_key(type))
 --   end
 -- }
+
+local edit_file = utils.edit_file
 
 local edit_buffer
 do
@@ -97,29 +97,16 @@ do
     if buf_command ~= "drop" and buf_command ~= "tab drop" then
       vim.cmd(string.format("%s %d", buf_command, bufnr))
     else
-      vim.cmd(string.format("%s %s", buf_command, vim.fn.fnameescape(api.nvim_buf_get_name(bufnr))))
+      edit_file(buf_command, api.nvim_buf_get_name(bufnr))
     end
   end
 end
 
 --- Edit a file based on the current selection.
----@param prompt_bufnr number: The prompt bufnr
----@param command string: The command to use to open the file.
---      Valid commands are:
---      - "edit"
---      - "new"
---      - "vedit"
---      - "tabedit"
---      - "drop"
---      - "tab drop"
---      - "leftabove new"
---      - "leftabove vnew"
---      - "rightbelow new"
---      - "rightbelow vnew"
---      - "topleft new"
---      - "topleft vnew"
---      - "botright new"
---      - "botright vnew"
+---@param prompt_bufnr integer: The prompt bufnr
+---@param command string: The command to use to open the file: "edit", "new", "vnew", "tabedit",
+--- "drop", "tab drop", or "new"/"vnew" with a "leftabove", "rightbelow", "topleft" or "botright"
+--- modifier (e.g. "botright vnew")
 action_set.edit = function(prompt_bufnr, command)
   local entry = action_state.get_selected_entry()
 
@@ -170,12 +157,12 @@ action_set.edit = function(prompt_bufnr, command)
   local win_id = picker.get_selection_window(picker, entry)
 
   if picker.push_cursor_on_edit then
-    vim.cmd "normal! m'"
+    vim.cmd.normal({ "m'", bang = true })
   end
 
   if picker.push_tagstack_on_edit then
-    local from = { vim.fn.bufnr "%", vim.fn.line ".", vim.fn.col ".", 0 }
-    local items = { { tagname = vim.fn.expand "<cword>", from = from } }
+    local from = { vim.fn.bufnr("%"), vim.fn.line("."), vim.fn.col("."), 0 }
+    local items = { { tagname = vim.fn.expand("<cword>"), from = from } }
     vim.fn.settagstack(vim.fn.win_getid(), { items = items }, "t")
   end
 
@@ -192,8 +179,9 @@ action_set.edit = function(prompt_bufnr, command)
     -- check if we didn't pick a different buffer
     -- prevents restarting lsp server
     if api.nvim_buf_get_name(0) ~= filename or command ~= "edit" then
-      filename = Path:new(filename):normalize(vim.uv.cwd())
-      pcall(vim.cmd, string.format("%s %s", command, vim.fn.fnameescape(filename)))
+      -- no normalization: `:edit` resolves the name itself, and `vim.fs.normalize()` would mangle URIs
+      -- and expand a leading `~` (e.g. in Office lock files `~$doc.docx`)
+      pcall(edit_file, command, filename)
     end
   end
 
@@ -217,7 +205,7 @@ action_set.edit = function(prompt_bufnr, command)
 
   if row and col then
     if api.nvim_buf_get_name(0) == filename then
-      vim.cmd [[normal! m']]
+      vim.cmd.normal({ "m'", bang = true })
     end
     local ok, err_msg = pcall(api.nvim_win_set_cursor, 0, { row, col })
     if not ok then
@@ -246,45 +234,42 @@ end
 
 --- Scrolls the previewer up or down.
 --- Defaults to a half page scroll, but can be overridden using the `scroll_speed`
---- option in `layout_config`. See |telescope.layout| for more details.
----@param prompt_bufnr number: The prompt bufnr
----@param direction number: The direction of the scrolling
---      Valid directions include: "1", "-1"
+--- option in `layout_config`. See |telescope.layout_strategies| for more details.
+---@param prompt_bufnr integer: The prompt bufnr
+---@param direction 1|-1: The direction of the scrolling
 action_set.scroll_previewer = function(prompt_bufnr, direction)
   local previewer, speed = __scroll_previewer(prompt_bufnr)
-  if previewer and previewer.scroll_fn then
+  if previewer and speed and previewer.scroll_fn then
     previewer:scroll_fn(math.floor(speed * direction))
   end
 end
 
 --- Scrolls the previewer to the left or right.
 --- Defaults to a half page scroll, but can be overridden using the `scroll_speed`
---- option in `layout_config`. See |telescope.layout| for more details.
----@param prompt_bufnr number: The prompt bufnr
----@param direction number: The direction of the scrolling
---      Valid directions include: "1", "-1"
+--- option in `layout_config`. See |telescope.layout_strategies| for more details.
+---@param prompt_bufnr integer: The prompt bufnr
+---@param direction 1|-1: The direction of the scrolling
 action_set.scroll_horizontal_previewer = function(prompt_bufnr, direction)
   local previewer, speed = __scroll_previewer(prompt_bufnr)
-  if previewer and previewer.scroll_horizontal_fn then
+  if previewer and speed and previewer.scroll_horizontal_fn then
     previewer:scroll_horizontal_fn(math.floor(speed * direction))
   end
 end
 
 --- Scrolls the results up or down.
 --- Defaults to a half page scroll, but can be overridden using the `scroll_speed`
---- option in `layout_config`. See |telescope.layout| for more details.
----@param prompt_bufnr number: The prompt bufnr
----@param direction number: The direction of the scrolling
---      Valid directions include: "1", "-1"
+--- option in `layout_config`. See |telescope.layout_strategies| for more details.
+---@param prompt_bufnr integer: The prompt bufnr
+---@param direction 1|-1: The direction of the scrolling
 action_set.scroll_results = function(prompt_bufnr, direction)
   local status = state.get_status(prompt_bufnr)
   local default_speed = api.nvim_win_get_height(status.layout.results.winid) / 2
   local speed = status.picker.layout_config.scroll_speed or default_speed
 
-  local input = direction > 0 and [[]] or [[]]
+  local input = vim.keycode(direction > 0 and "<C-e>" or "<C-y>")
 
   api.nvim_win_call(status.layout.results.winid, function()
-    vim.cmd([[normal! ]] .. math.floor(speed) .. input)
+    vim.cmd.normal({ math.floor(speed) .. input, bang = true })
   end)
 
   action_set.shift_selection(prompt_bufnr, math.floor(speed) * direction)
@@ -292,19 +277,18 @@ end
 
 --- Scrolls the results to the left or right.
 --- Defaults to a half page scroll, but can be overridden using the `scroll_speed`
---- option in `layout_config`. See |telescope.layout| for more details.
----@param prompt_bufnr number: The prompt bufnr
----@param direction number: The direction of the scrolling
---      Valid directions include: "1", "-1"
+--- option in `layout_config`. See |telescope.layout_strategies| for more details.
+---@param prompt_bufnr integer: The prompt bufnr
+---@param direction 1|-1: The direction of the scrolling
 action_set.scroll_horizontal_results = function(prompt_bufnr, direction)
   local status = state.get_status(prompt_bufnr)
   local default_speed = api.nvim_win_get_height(status.results_win) / 2
   local speed = status.picker.layout_config.scroll_speed or default_speed
 
-  local input = direction > 0 and [[zl]] or [[zh]]
+  local input = direction > 0 and "zl" or "zh"
 
   api.nvim_win_call(status.results_win, function()
-    vim.cmd([[normal! ]] .. math.floor(speed) .. input)
+    vim.cmd.normal({ math.floor(speed) .. input, bang = true })
   end)
 end
 

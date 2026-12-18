@@ -10,9 +10,19 @@
 --- for the best performance.
 ---
 --- The create function will use the column widths passed to it in
---- configuration.items. Each item in that table is the number of characters in
---- the column. It's also possible for the final column to not have a fixed
---- width, this will be shown in the configuration as 'remaining = true'.
+--- configuration.items. Each item in that table is the width of the column,
+--- in any form of |telescope.resolve.resolve_width()| relative to the results
+--- window (e.g. a number of characters); `right_justify = true` aligns the
+--- text to the right. It's also possible for the final column to not have a
+--- fixed width, this will be shown in the configuration as 'remaining = true'.
+---
+--- Further keys of the configuration:
+--- - `separator`: string between the columns (default: "│")
+--- - `separator_hl`: highlight group of the separator
+--- - `hl_chars`: table that maps characters to highlight groups, applied to
+---   every occurrence in the displayed line
+--- - `prompt_bufnr`: prompt buffer of the picker (default: current buffer),
+---   used to resolve the widths
 ---
 --- An example of this configuration is shown for the buffers picker:
 --- ```lua
@@ -45,7 +55,8 @@
 --- ```
 ---
 --- There are two types of values each column can have. Either a simple String
---- or a table containing the String as well as the hl_group.
+--- or a table containing the String as well as the hl_group (a highlight group
+--- name, or a function returning a highlights table for the column).
 ---
 --- The displayer can return values, string and an optional highlights. The string
 --- is all the text to be displayed for this entry as a single string. If parts of
@@ -55,13 +66,17 @@
 --- For a better understanding of how create() and displayer are used it's best to look
 --- at the code in make_entry.lua.
 
-local strings = require "plenary.strings"
-local state = require "telescope.state"
-local resolve = require "telescope.config.resolve"
-local utils = require "telescope.utils"
+local state = require("telescope.state")
+local resolve = require("telescope.config.resolve")
+local utils = require("telescope.utils")
 
 local entry_display = {}
-entry_display.truncate = strings.truncate
+entry_display.truncate = utils.truncate
+
+local align = function(str, width, right_justify)
+  local padding = string.rep(" ", width - vim.fn.strdisplaywidth(str))
+  return right_justify and padding .. str or str .. padding
+end
 
 entry_display.create = function(configuration)
   local generator = {}
@@ -71,16 +86,16 @@ entry_display.create = function(configuration)
       local width
       table.insert(generator, function(item)
         if width == nil then
-          local status = state.get_status(utils.if_nil(configuration.prompt_bufnr, vim.api.nvim_get_current_buf()))
+          local status = state.get_status(vim.nonnil(configuration.prompt_bufnr, vim.api.nvim_get_current_buf()))
           local s = {}
           s[1] = vim.api.nvim_win_get_width(status.layout.results.winid) - #status.picker.selection_caret
           s[2] = vim.api.nvim_win_get_height(status.layout.results.winid)
           width = resolve.resolve_width(v.width)(nil, s[1], s[2])
         end
         if type(item) == "table" then
-          return strings.align_str(entry_display.truncate(item[1], width), width, justify), item[2]
+          return align(entry_display.truncate(item[1], width), width, justify), item[2]
         else
-          return strings.align_str(entry_display.truncate(item, width), width, justify)
+          return align(entry_display.truncate(item, width), width, justify)
         end
       end)
     else
@@ -149,7 +164,6 @@ end
 entry_display.resolve = function(self, entry)
   local display, display_highlights
   if type(entry.display) == "function" then
-    self:_increment "display_fn"
     display, display_highlights = entry:display(self)
 
     if type(display) == "string" then

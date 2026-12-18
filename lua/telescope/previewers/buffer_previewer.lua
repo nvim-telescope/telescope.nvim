@@ -1,27 +1,30 @@
+local fn = vim.fn
+local uv = vim.uv
 local api = vim.api
 local hl = vim.hl
 
-local from_entry = require "telescope.from_entry"
-local Path = require "plenary.path"
-local utils = require "telescope.utils"
-local putils = require "telescope.previewers.utils"
-local Previewer = require "telescope.previewers.previewer"
+local from_entry = require("telescope.from_entry")
+local log = require("telescope.log")
+local utils = require("telescope.utils")
+local putils = require("telescope.previewers.utils")
+local Previewer = require("telescope.previewers.previewer")
 local conf = require("telescope.config").values
-local global_state = require "telescope.state"
+local global_state = require("telescope.state")
 
 local buf_delete = utils.buf_delete
 local git_command = utils.__git_command
 
 local previewers = {}
 
-local ns_previewer = api.nvim_create_namespace "telescope.previewers"
+local ns_previewer = api.nvim_create_namespace("telescope.previewers")
 
-local has_file = 1 == vim.fn.executable "file"
+local has_file = 1 == fn.executable("file")
 
-local function defaulter(f, default_opts)
-  default_opts = default_opts or {}
-  return {
+-- `previewers.X.new(opts)`, also callable as `previewers.X(opts)`
+local function defaulter(f)
+  return setmetatable({
     new = function(opts)
+      opts = opts or {}
       if opts.preview == false then
         return false
       end
@@ -31,102 +34,43 @@ local function defaulter(f, default_opts)
       opts.preview = type(opts.preview) ~= "table" and {} or opts.preview
       if type(conf.preview) == "table" then
         for k, v in pairs(conf.preview) do
-          opts.preview[k] = utils.if_nil(opts.preview[k], v)
+          opts.preview[k] = vim.nonnil(opts.preview[k], v)
         end
       end
       return f(opts)
     end,
-    __call = function()
-      local ok, err = pcall(f(default_opts))
-      if not ok then
-        error(debug.traceback(err))
-      end
+  }, {
+    __call = function(self, opts)
+      return self.new(opts)
     end,
-  }
+  })
 end
 
 local bytes_to_megabytes = math.pow(1024, 2)
 
-local color_hash = {
-  ["p"] = "TelescopePreviewPipe",
-  ["c"] = "TelescopePreviewCharDev",
-  ["d"] = "TelescopePreviewDirectory",
-  ["b"] = "TelescopePreviewBlock",
-  ["l"] = "TelescopePreviewLink",
-  ["s"] = "TelescopePreviewSocket",
-  ["."] = "TelescopePreviewNormal",
-  ["r"] = "TelescopePreviewRead",
-  ["w"] = "TelescopePreviewWrite",
-  ["x"] = "TelescopePreviewExecute",
-  ["-"] = "TelescopePreviewHyphen",
-  ["T"] = "TelescopePreviewSticky",
-  ["S"] = "TelescopePreviewSticky",
-  [2] = "TelescopePreviewSize",
-  [3] = "TelescopePreviewUser",
-  [4] = "TelescopePreviewGroup",
-  [5] = "TelescopePreviewDate",
-}
-color_hash[6] = function(line)
-  return color_hash[line:sub(1, 1)]
-end
-
-local colorize_ls_long = function(bufnr, data, sections)
-  local windows_add = Path.path.sep == "\\" and 2 or 0
-  for lnum, line in ipairs(data) do
-    local section = sections[lnum]
-    for i = 1, section[1].end_index - 1 do -- Highlight permissions
-      local c = line:sub(i, i)
-      hl.range(bufnr, ns_previewer, color_hash[c], { lnum - 1, i - 1 }, { lnum - 1, i })
-    end
-    for i = 2, #section do -- highlights size, (user, group), date and name
-      local hl_group = color_hash[i + (i ~= 2 and windows_add or 0)]
-      hl.range(
-        bufnr,
-        ns_previewer,
-        type(hl_group) == "function" and hl_group(line) or hl_group,
-        { lnum - 1, section[i].start_index - 1 },
-        { lnum - 1, section[i].end_index - 1 }
-      )
-    end
+--- Read the file at `filepath` asynchronously and call `callback` with its content (scheduled, so it
+--- can use the API). `stat` is the file's `fs_stat` result; anything but a regular file (e.g. a FIFO)
+--- reads as "".
+local read_file_async = function(filepath, stat, callback)
+  callback = vim.schedule_wrap(callback)
+  if stat.type ~= "file" then
+    return callback("")
   end
-end
-
-local handle_directory_preview = function(filepath, bufnr, opts)
-  opts.preview.ls_short = utils.if_nil(opts.preview.ls_short, false)
-
-  local set_colorize_lines
-  if opts.preview.ls_short then
-    set_colorize_lines = function(data, sections)
-      local PATH_SECTION = Path.path.sep == "\\" and 4 or 6
-      local paths = {}
-      for i, line in ipairs(data) do
-        local section = sections[i][PATH_SECTION]
-        local path = line:sub(section.start_index, section.end_index)
-        table.insert(paths, path)
-      end
-      api.nvim_buf_set_lines(bufnr, 0, -1, false, paths)
-      for i, path in ipairs(paths) do
-        local hlgroup = color_hash[6](data[i])
-        hl.range(bufnr, ns_previewer, hlgroup, { i - 1, 0 }, { i - 1, #path })
-      end
+  uv.fs_open(filepath, "r", 438, function(err_open, fd)
+    if err_open then
+      log.debug("Could not open file for preview:", err_open)
+      return
     end
-  else
-    set_colorize_lines = function(data, sections)
-      api.nvim_buf_set_lines(bufnr, 0, -1, false, data)
-      colorize_ls_long(bufnr, data, sections)
-    end
-  end
-
-  require("plenary.scandir").ls_async(filepath, {
-    hidden = true,
-    group_directories_first = true,
-    on_exit = vim.schedule_wrap(function(data, sections)
-      set_colorize_lines(data, sections)
-      if opts.callback then
-        opts.callback(bufnr)
+    ---@cast fd integer
+    uv.fs_read(fd, stat.size, 0, function(err_read, data)
+      uv.fs_close(fd)
+      if err_read then
+        log.debug("Could not read file for preview:", err_read)
+        return
       end
-    end),
-  })
+      callback(data)
+    end)
+  end)
 end
 
 local handle_file_preview = function(filepath, bufnr, stat, opts)
@@ -139,7 +83,7 @@ local handle_file_preview = function(filepath, bufnr, stat, opts)
       end
     end
     if opts.preview.check_mime_type == true and has_file and (opts.ft == nil or opts.ft == "") then
-      local mime_type = vim.trim(vim.system({ "file", "--mime-type", "-b", filepath }):wait().stdout or "")
+      local mime_type = utils.get_os_command_output({ "file", "--mime-type", "-b", filepath })[1] or ""
       if putils.binary_mime_type(mime_type) then
         if type(opts.preview.mime_hook) == "function" then
           opts.preview.mime_hook(filepath, bufnr, opts)
@@ -148,7 +92,7 @@ local handle_file_preview = function(filepath, bufnr, stat, opts)
           possible_binary = true
         end
       end
-      if mime_type[2] == "json" then
+      if vim.endswith(mime_type, "/json") then
         opts.ft = "json"
       end
     end
@@ -165,22 +109,29 @@ local handle_file_preview = function(filepath, bufnr, stat, opts)
       end
     end
 
-    opts.start_time = vim.uv.hrtime()
-    Path:new(filepath):_read_async(vim.schedule_wrap(function(data)
+    opts.start_time = uv.hrtime()
+    read_file_async(filepath, stat, function(data)
       if not api.nvim_buf_is_valid(bufnr) then
         return
       end
-      local processed_data = putils.timed_split_lines(data, opts)
+      local content ---@type string|string[]?
+      if data:find("\r\n", 1, true) then
+        -- CRLF: strip the `\r` while splitting (faster than stripping and setting the string)
+        content = putils.timed_split_lines(data, opts)
+      elseif (uv.hrtime() - opts.start_time) / 1e6 <= (opts.preview.timeout or math.huge) then
+        -- setting the string is fast enough to not need the timeout (24 MB in ~50 ms)
+        content = opts.file_encoding and vim.iconv(data, opts.file_encoding, "utf8") or data
+      end
 
-      if processed_data then
-        local ok = pcall(api.nvim_buf_set_lines, bufnr, 0, -1, false, processed_data)
+      if content then
+        local ok = pcall(api.nvim_buf_set_lines, bufnr, 0, -1, false, content)
         if not ok then
           return
         end
         -- last resort, if ft is still empty at this point in time,
         -- we need to determine the filetype using the buffer contents
         if opts.ft == nil or opts.ft == "" then
-          opts.ft = vim.filetype.match { filename = filepath, buf = bufnr }
+          opts.ft = vim.filetype.match({ filename = filepath, buf = bufnr })
         end
         -- we need to attempt to call filetype hook at this point "again"
         -- previously only if we had a valid filetype, now every time
@@ -211,7 +162,36 @@ local handle_file_preview = function(filepath, bufnr, stat, opts)
         end
         return
       end
-    end))
+    end)
+  end)
+end
+
+-- List a directory like Nvim's directory listing (`:h dir`): directories first, marked by a trailing
+-- "/", highlighted as filetype "directory".
+local handle_directory_preview = function(dirpath, bufnr, opts)
+  vim.schedule(function()
+    if not api.nvim_buf_is_valid(bufnr) then
+      return
+    end
+    local dirs, files = {}, {}
+    for name, type, err in vim.fs.dir(dirpath, { err = true, plain = true }) do
+      if err then
+        putils.set_preview_message(bufnr, opts.winid, err, opts.preview.msg_bg_fillchar)
+        return
+      end
+      local is_dir = type == "directory" or type == "link" and fn.isdirectory(vim.fs.joinpath(dirpath, name)) == 1
+      table.insert(is_dir and dirs or files, (name:gsub("\n", "\0")))
+    end
+    table.sort(dirs)
+    table.sort(files)
+    for i, name in ipairs(dirs) do
+      dirs[i] = name .. "/"
+    end
+    api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.list_extend(dirs, files))
+    if opts.callback then
+      opts.callback(bufnr)
+    end
+    putils.highlighter(bufnr, "directory", opts)
   end)
 end
 
@@ -220,13 +200,13 @@ local PREVIEW_FILESIZE_MB = 25
 local PREVIEW_HIGHLIGHT_MB = 1
 
 previewers.file_maker = function(filepath, bufnr, opts)
-  opts = utils.if_nil(opts, {})
-  opts.preview = utils.if_nil(opts.preview, {})
-  opts.preview.timeout = utils.if_nil(opts.preview.timeout, PREVIEW_TIMEOUT_MS)
-  opts.preview.filesize_limit = utils.if_nil(opts.preview.filesize_limit, PREVIEW_FILESIZE_MB)
-  opts.preview.highlight_limit = utils.if_nil(opts.preview.highlight_limit, PREVIEW_HIGHLIGHT_MB)
-  opts.preview.msg_bg_fillchar = utils.if_nil(opts.preview.msg_bg_fillchar, "╱")
-  opts.preview.treesitter = utils.if_nil(opts.preview.treesitter, true)
+  opts = vim.nonnil(opts, {})
+  opts.preview = vim.nonnil(opts.preview, {})
+  opts.preview.timeout = vim.nonnil(opts.preview.timeout, PREVIEW_TIMEOUT_MS)
+  opts.preview.filesize_limit = vim.nonnil(opts.preview.filesize_limit, PREVIEW_FILESIZE_MB)
+  opts.preview.highlight_limit = vim.nonnil(opts.preview.highlight_limit, PREVIEW_HIGHLIGHT_MB)
+  opts.preview.msg_bg_fillchar = vim.nonnil(opts.preview.msg_bg_fillchar, "╱")
+  opts.preview.treesitter = vim.nonnil(opts.preview.treesitter, true)
   if opts.use_ft_detect == nil then
     opts.use_ft_detect = true
   end
@@ -234,7 +214,7 @@ previewers.file_maker = function(filepath, bufnr, opts)
     if not vim.in_fast_event() then
       filepath = utils.path_expand(filepath)
     end
-    vim.uv.fs_stat(filepath, function(_, stat)
+    uv.fs_stat(filepath, function(_, stat)
       if not stat then
         return
       end
@@ -262,18 +242,18 @@ local search_cb_jump = function(self, bufnr, query)
     return
   end
   api.nvim_buf_call(bufnr, function()
-    pcall(vim.fn.matchdelete, self.state.hl_id, self.state.winid)
-    vim.cmd "keepjumps norm! gg"
-    vim.fn.search(query, "W")
-    vim.cmd "norm! zz"
+    pcall(fn.matchdelete, self.state.hl_id, self.state.winid)
+    vim.cmd.normal({ "gg", bang = true, mods = { keepjumps = true } })
+    fn.search(query, "W")
+    vim.cmd.normal({ "zz", bang = true })
 
-    self.state.hl_id = vim.fn.matchadd("TelescopePreviewMatch", query)
+    self.state.hl_id = fn.matchadd("TelescopePreviewMatch", query)
   end)
 end
 
 local search_teardown = function(self)
   if self.state and self.state.hl_id then
-    pcall(vim.fn.matchdelete, self.state.hl_id, self.state.hl_win)
+    pcall(fn.matchdelete, self.state.hl_id, self.state.hl_win)
     self.state.hl_id = nil
   end
 end
@@ -283,11 +263,11 @@ local scroll_fn = function(self, direction)
     return
   end
 
-  local input = direction > 0 and [[]] or [[]]
+  local input = vim.keycode(direction > 0 and "<C-e>" or "<C-y>")
   local count = math.abs(direction)
 
   api.nvim_win_call(self.state.winid, function()
-    vim.cmd([[normal! ]] .. count .. input)
+    vim.cmd.normal({ count .. input, bang = true })
   end)
 end
 
@@ -296,12 +276,12 @@ local scroll_horizontal_fn = function(self, direction)
     return
   end
 
-  local input = direction > 0 and [[zl]] or [[zh]]
+  local input = direction > 0 and "zl" or "zh"
   local count = math.abs(direction)
 
   api.nvim_win_call(self.state.winid, function()
     vim.wo[self.state.winid].virtualedit = "all"
-    vim.cmd([[normal! ]] .. count .. input)
+    vim.cmd.normal({ count .. input, bang = true })
   end)
 end
 
@@ -351,7 +331,7 @@ previewers.new_buffer_previewer = function(opts)
   function opts.setup(self)
     local state = {}
     if opt_setup then
-      state = vim.tbl_deep_extend("force", state, opt_setup(self))
+      state = vim.tbl_deep_extend("force", state, opt_setup(self)) --[[@as table]]
     end
     return state
   end
@@ -363,7 +343,7 @@ previewers.new_buffer_previewer = function(opts)
 
     local last_nr
     if opts.keep_last_buf then
-      last_nr = global_state.get_global_key "last_preview_bufnr"
+      last_nr = global_state.get_global_key("last_preview_bufnr")
       -- Push in another buffer so the last one will not be cleaned up
       if preview_window_id then
         local bufnr = api.nvim_create_buf(false, true)
@@ -405,7 +385,11 @@ previewers.new_buffer_previewer = function(opts)
         end
       end)
 
-      vim.wo[preview_winid].winhl = "Normal:TelescopePreviewNormal"
+      -- keep the border and title highlights of the window
+      local winhl = vim.wo[preview_winid].winhl
+      if not winhl:find("%f[%w]Normal:") then
+        vim.wo[preview_winid].winhl = "Normal:TelescopePreviewNormal" .. (winhl ~= "" and "," .. winhl or "")
+      end
       vim.wo[preview_winid].signcolumn = "no"
       vim.wo[preview_winid].foldlevel = 100
       vim.wo[preview_winid].wrap = false
@@ -458,11 +442,10 @@ end
 
 previewers.cat = defaulter(function(opts)
   opts = opts or {}
-  local cwd = opts.cwd or vim.uv.cwd()
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "File Preview",
     dyn_title = function(_, entry)
-      return Path:new(from_entry.path(entry, false, false)):normalize(cwd)
+      return utils.display_path(from_entry.path(entry, false, false), opts.cwd)
     end,
 
     get_buffer_by_name = function(_, entry)
@@ -481,12 +464,11 @@ previewers.cat = defaulter(function(opts)
         file_encoding = opts.file_encoding,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.vimgrep = defaulter(function(opts)
   opts = opts or {}
-  local cwd = opts.cwd or vim.uv.cwd()
 
   local jump_to_line = function(self, bufnr, entry)
     pcall(api.nvim_buf_clear_namespace, bufnr, ns_previewer, 0, -1)
@@ -499,7 +481,7 @@ previewers.vimgrep = defaulter(function(opts)
       -- This is to ensure that column range highlighting was opted in, as `col`
       -- is already used to determine the buffer jump position elsewhere.
       if entry.col and entry.colend then
-        col, colend = entry.col - 1, entry.colend - 1
+        col, colend = entry.col --[[@as integer]] - 1, entry.colend --[[@as integer]] - 1
       end
 
       for i = lnum, lnend do
@@ -517,16 +499,16 @@ previewers.vimgrep = defaulter(function(opts)
       pcall(api.nvim_win_set_cursor, self.state.winid, { middle_ln + 1, 0 })
       if bufnr ~= nil then
         api.nvim_buf_call(bufnr, function()
-          vim.cmd "norm! zz"
+          vim.cmd.normal({ "zz", bang = true })
         end)
       end
     end
   end
 
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Grep Preview",
     dyn_title = function(_, entry)
-      return Path:new(from_entry.path(entry, false, false)):normalize(cwd)
+      return utils.display_path(from_entry.path(entry, false, false), opts.cwd)
     end,
 
     get_buffer_by_name = function(_, entry)
@@ -565,8 +547,8 @@ previewers.vimgrep = defaulter(function(opts)
         })
       end
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.qflist = previewers.vimgrep
 
@@ -575,36 +557,37 @@ previewers.ctags = defaulter(function(opts)
     if entry.scode then
       return function(self)
         -- un-escape / then escape required
-        -- special chars for vim.fn.search()
+        -- special chars for fn.search()
         -- ] ~ *
         local scode = entry.scode:gsub([[\/]], "/"):gsub("[%]~*]", function(x)
           return "\\" .. x
         end)
 
-        pcall(vim.fn.matchdelete, self.state.hl_id, self.state.winid)
-        vim.cmd "keepjumps norm! gg"
-        vim.fn.search(scode, "W")
-        vim.cmd "norm! zz"
+        pcall(fn.matchdelete, self.state.hl_id, self.state.winid)
+        vim.cmd.normal({ "gg", bang = true, mods = { keepjumps = true } })
+        fn.search(scode, "W")
+        vim.cmd.normal({ "zz", bang = true })
 
-        self.state.hl_id = vim.fn.matchadd("TelescopePreviewMatch", scode)
+        self.state.hl_id = fn.matchadd("TelescopePreviewMatch", scode)
       end
     else
       return function(self, bufnr)
         if self.state.last_set_bufnr then
           pcall(api.nvim_buf_clear_namespace, self.state.last_set_bufnr, ns_previewer, 0, -1)
         end
-        pcall(hl.range, bufnr, ns_previewer, "TelescopePreviewMatch", { entry.lnum - 1, 0 }, { entry.lnum - 1, -1 })
+        local row = entry.lnum --[[@as integer]] - 1
+        pcall(hl.range, bufnr, ns_previewer, "TelescopePreviewMatch", { row, 0 }, { row, -1 })
         pcall(api.nvim_win_set_cursor, self.state.winid, { entry.lnum, 0 })
         self.state.last_set_bufnr = bufnr
       end
     end
   end
 
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Tags Preview",
     teardown = function(self)
       if self.state and self.state.hl_id then
-        pcall(vim.fn.matchdelete, self.state.hl_id, self.state.hl_win)
+        pcall(fn.matchdelete, self.state.hl_id, self.state.hl_win)
         self.state.hl_id = nil
       elseif self.state and self.state.last_set_bufnr and api.nvim_buf_is_valid(self.state.last_set_bufnr) then
         api.nvim_buf_clear_namespace(self.state.last_set_bufnr, ns_previewer, 0, -1)
@@ -628,11 +611,11 @@ previewers.ctags = defaulter(function(opts)
         file_encoding = opts.file_encoding,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.builtin = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Grep Preview",
     teardown = search_teardown,
 
@@ -641,7 +624,7 @@ previewers.builtin = defaulter(function(opts)
     end,
 
     define_preview = function(self, entry)
-      local module_name = vim.fn.fnamemodify(vim.fn.fnamemodify(entry.filename, ":h"), ":t")
+      local module_name = vim.fs.basename(vim.fs.dirname(entry.filename))
       local text
       if entry.text:sub(1, #module_name) ~= module_name then
         text = module_name .. "." .. entry.text
@@ -659,11 +642,11 @@ previewers.builtin = defaulter(function(opts)
         file_encoding = opts.file_encoding,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.help = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Help Preview",
     teardown = search_teardown,
 
@@ -687,57 +670,55 @@ previewers.help = defaulter(function(opts)
         file_encoding = opts.file_encoding,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.man = defaulter(function(opts)
-  local pager = utils.get_lazy_default(opts.PAGER, function()
-    return vim.fn.executable "col" == 1 and { "col", "-bx" } or { "cat" }
-  end)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Man Preview",
     get_buffer_by_name = function(_, entry)
       return entry.value .. "/" .. entry.section
     end,
 
     define_preview = function(self, entry)
-      local win_width = api.nvim_win_get_width(self.state.winid)
-      putils.job_maker(vim.deepcopy(pager), self.state.bufnr, {
-        writer = { "man", entry.section, entry.value },
-        env = { ["MANWIDTH"] = win_width, PATH = vim.env.PATH, MANPATH = vim.env.MANPATH },
+      putils.job_maker({ "man", entry.section, entry.value }, self.state.bufnr, {
+        -- `man` may run the pager even when piped (e.g. `MANPAGER='nvim +Man!'`)
+        env = { MANPAGER = "cat", MANWIDTH = api.nvim_win_get_width(self.state.winid) },
         value = entry.value .. "/" .. entry.section,
         bufname = self.state.bufname,
       })
       putils.highlighter(self.state.bufnr, "man", opts)
     end,
-  }
+  })
 end)
 
 previewers.git_branch_log = defaulter(function(opts)
+  ---@param bufnr integer
+  ---@param content string[]
   local highlight_buffer = function(bufnr, content)
     for i = 1, #content do
       local line = content[i]
-      local hstart, hend = line:find "[0-9a-fA-F]+"
+      local hstart, hend = line:find("[0-9a-fA-F]+")
       if hstart then
-        if hend < #line then
+        if hend and hend < #line then
           pcall(hl.range, bufnr, ns_previewer, "TelescopeResultsIdentifier", { i - 1, hstart - 1 }, { i - 1, hend })
         end
       end
-      local _, cstart = line:find "- %("
+      local _, cstart = line:find("- %(")
       if cstart then
         local cend = string.find(line, "%) ")
         if cend then
           pcall(hl.range, bufnr, ns_previewer, "TelescopeResultsConstant", { i - 1, cstart - 1 }, { i - 1, cend })
         end
       end
-      local dstart, _ = line:find " %(%d"
+      local dstart, _ = line:find(" %(%d")
       if dstart then
-        pcall(hl.range, bufnr, ns_previewer, "TelescopeResultsSpecialComment", { i - 1, dstart }, { #line })
+        pcall(hl.range, bufnr, ns_previewer, "TelescopeResultsSpecialComment", { i - 1, dstart }, { i - 1, #line })
       end
     end
   end
 
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git Branch Preview",
     get_buffer_by_name = function(_, entry)
       return entry.value
@@ -755,23 +736,25 @@ previewers.git_branch_log = defaulter(function(opts)
         entry.value,
       }, opts)
 
+      -- job_maker leaves a buffer that already shows this entry as it is
+      local cached = self.state.bufname == entry.value
       putils.job_maker(cmd, self.state.bufnr, {
         value = entry.value,
         bufname = self.state.bufname,
         cwd = opts.cwd,
-        callback = function(bufnr, content)
-          if not content then
+        callback = function(bufnr)
+          if cached then
             return
           end
-          highlight_buffer(bufnr, content)
+          highlight_buffer(bufnr, api.nvim_buf_get_lines(bufnr, 0, -1, false))
         end,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.git_stash_diff = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git Stash Preview",
     get_buffer_by_name = function(_, entry)
       return entry.value
@@ -790,11 +773,11 @@ previewers.git_stash_diff = defaulter(function(opts)
         end,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.git_commit_diff_to_parent = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git Diff to Parent Preview",
     teardown = search_teardown,
     get_buffer_by_name = function(_, entry)
@@ -820,11 +803,11 @@ previewers.git_commit_diff_to_parent = defaulter(function(opts)
         end,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.git_commit_diff_to_head = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git Diff to Head Preview",
     teardown = search_teardown,
 
@@ -851,11 +834,11 @@ previewers.git_commit_diff_to_head = defaulter(function(opts)
         end,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.git_commit_diff_as_was = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git Show Preview",
     teardown = search_teardown,
 
@@ -865,7 +848,7 @@ previewers.git_commit_diff_as_was = defaulter(function(opts)
 
     define_preview = function(self, entry)
       local cmd = git_command({ "--no-pager", "show" }, opts)
-      local cf = opts.current_file and Path:new(opts.current_file):make_relative(opts.cwd)
+      local cf = opts.current_file and utils.make_relative(opts.current_file, opts.cwd)
       local value = cf and (entry.value .. ":" .. cf) or entry.value
       local ft = cf and putils.filetype_detect(value) or "diff"
       table.insert(cmd, value)
@@ -882,8 +865,8 @@ previewers.git_commit_diff_as_was = defaulter(function(opts)
         end,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.git_commit_message = defaulter(function(opts)
   local hl_map = {
@@ -891,7 +874,7 @@ previewers.git_commit_message = defaulter(function(opts)
     "TelescopePreviewUser",
     "TelescopePreviewDate",
   }
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git Message",
     get_buffer_by_name = function(_, entry)
       return entry.value
@@ -900,28 +883,32 @@ previewers.git_commit_message = defaulter(function(opts)
     define_preview = function(self, entry)
       local cmd = git_command({ "--no-pager", "log", "-n 1", entry.value }, opts)
 
+      -- job_maker leaves a buffer that already shows this entry as it is
+      local cached = self.state.bufname == entry.value
       putils.job_maker(cmd, self.state.bufnr, {
         value = entry.value,
         bufname = self.state.bufname,
         cwd = opts.cwd,
-        callback = function(bufnr, content)
-          if not content then
+        callback = function(bufnr)
+          if cached then
             return
           end
+          local content = api.nvim_buf_get_lines(bufnr, 0, #hl_map, false)
           for k, v in ipairs(hl_map) do
-            local _, s = content[k]:find "%s"
-            if s then
-              hl.range(bufnr, ns_previewer, v, { k - 1, s }, { k - 1, #content[k] })
+            local line = content[k]
+            local _, s = (line or ""):find("%s")
+            if line and s then
+              hl.range(bufnr, ns_previewer, v, { k - 1, s }, { k - 1, #line })
             end
           end
         end,
       })
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.git_file_diff = defaulter(function(opts)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Git File Diff Preview",
     get_buffer_by_name = function(_, entry)
       return entry.value
@@ -953,11 +940,11 @@ previewers.git_file_diff = defaulter(function(opts)
         })
       end
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.autocommands = defaulter(function(_)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Autocommands Preview",
     teardown = function(self)
       if self.state and self.state.last_set_bufnr and api.nvim_buf_is_valid(self.state.last_set_bufnr) then
@@ -986,7 +973,8 @@ previewers.autocommands = defaulter(function(_)
         table.insert(display, string.format(" augroup: %s - [ %d entries ]", entry.value.group_name, #results))
         -- TODO: calculate banner width/string in setup()
         -- TODO: get column characters to be the same HL group as border
-        table.insert(display, string.rep("─", vim.fn.getwininfo(preview_winid)[1].width))
+        local wininfo = fn.getwininfo(preview_winid)[1] --[[@as vim.fn.getwininfo.ret.item]]
+        table.insert(display, string.rep("─", wininfo.width))
 
         for idx, item in ipairs(results) do
           if item == entry then
@@ -1024,11 +1012,11 @@ previewers.autocommands = defaulter(function(_)
 
       self.state.last_set_bufnr = self.state.bufnr
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.highlights = defaulter(function(_)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     title = "Highlights Preview",
     teardown = function(self)
       if self.state and self.state.last_set_bufnr and api.nvim_buf_is_valid(self.state.last_set_bufnr) then
@@ -1042,12 +1030,12 @@ previewers.highlights = defaulter(function(_)
 
     define_preview = function(self, entry)
       if not self.state.bufname then
-        local output = utils.split_lines(vim.fn.execute "highlight")
+        local output = utils.split_lines(api.nvim_exec2("highlight", { output = true }).output)
         local hl_groups = {}
         for _, v in ipairs(output) do
           if v ~= "" then
             if v:sub(1, 1) == " " then
-              local part_of_old = v:match "%s+(.*)"
+              local part_of_old = v:match("%s+(.*)")
               hl_groups[#hl_groups] = hl_groups[#hl_groups] .. part_of_old
             else
               table.insert(hl_groups, v)
@@ -1057,31 +1045,31 @@ previewers.highlights = defaulter(function(_)
 
         api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false, hl_groups)
         for k, v in ipairs(hl_groups) do
-          local startPos = string.find(v, "xxx", 1, true) - 1
+          local startPos = string.find(v, "xxx", 1, true) --[[@as integer]] - 1
           local endPos = startPos + 3
-          local hlgroup = string.match(v, "([^ ]*)%s+.*")
+          local hlgroup = string.match(v, "([^ ]*)%s+.*") --[[@as string]]
           pcall(hl.range, self.state.bufnr, 0, hlgroup, { k - 1, startPos }, { k - 1, endPos })
         end
       end
 
       vim.schedule(function()
         api.nvim_buf_call(self.state.bufnr, function()
-          vim.cmd "keepjumps norm! gg"
-          vim.fn.search("^" .. entry.value .. " ")
+          vim.cmd.normal({ "gg", bang = true, mods = { keepjumps = true } })
+          fn.search("^" .. entry.value .. " ")
           local lnum = api.nvim_win_get_cursor(self.state.winid)[1]
           -- That one is actually a match but its better to use it like that then matchadd
           pcall(api.nvim_buf_clear_namespace, self.state.bufnr, ns_previewer, 0, -1)
           hl.range(self.state.bufnr, ns_previewer, "TelescopePreviewMatch", { lnum - 1, 0 }, { lnum - 1, #entry.value })
           -- we need to zz after the highlighting otherwise highlighting doesnt work
-          vim.cmd "norm! zz"
+          vim.cmd.normal({ "zz", bang = true })
         end)
       end)
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.pickers = defaulter(function(_)
-  local ns_telescope_multiselection = api.nvim_create_namespace "telescope_mulitselection"
+  local ns_telescope_multiselection = api.nvim_create_namespace("telescope_mulitselection")
   local get_row = function(picker, preview_height, index)
     if picker.sorting_strategy == "ascending" then
       return index - 1
@@ -1089,7 +1077,7 @@ previewers.pickers = defaulter(function(_)
       return preview_height - index
     end
   end
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
 
     dyn_title = function(_, entry)
       if entry.value.default_text and entry.value.default_text ~= "" then
@@ -1110,7 +1098,7 @@ previewers.pickers = defaulter(function(_)
 
     define_preview = function(self, entry)
       api.nvim_buf_call(self.state.bufnr, function()
-        local ns_telescope_entry = api.nvim_create_namespace "telescope_entry"
+        local ns_telescope_entry = api.nvim_create_namespace("telescope_entry")
         local preview_height = api.nvim_win_get_height(self.state.winid)
 
         if self.state.bufname then
@@ -1126,7 +1114,7 @@ previewers.pickers = defaulter(function(_)
           local row = get_row(picker, preview_height, index)
           local e = picker.manager:get_entry(index)
 
-          local display, display_highlight
+          local display, display_highlight ---@type string, table?
           -- if-clause as otherwise function return values improperly unpacked
           if type(e.display) == "function" then
             display, display_highlight = e:display()
@@ -1153,11 +1141,11 @@ previewers.pickers = defaulter(function(_)
         end
       end)
     end,
-  }
-end, {})
+  })
+end)
 
 previewers.display_content = defaulter(function(_)
-  return previewers.new_buffer_previewer {
+  return previewers.new_buffer_previewer({
     define_preview = function(self, entry)
       assert(
         type(entry.preview_command) == "function",
@@ -1167,7 +1155,7 @@ previewers.display_content = defaulter(function(_)
         entry.preview_command(entry, self.state.bufnr)
       end)
     end,
-  }
-end, {})
+  })
+end)
 
 return previewers

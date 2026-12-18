@@ -48,10 +48,10 @@
 
 local api = vim.api
 
-local resolve = require "telescope.config.resolve"
-local p_window = require "telescope.pickers.window"
-local utils = require "telescope.utils"
+local resolve = require("telescope.config.resolve")
+local p_window = require("telescope.pickers.window")
 
+---@return integer
 local get_border_size = function(opts)
   if opts.window.border == false then
     return 0
@@ -60,6 +60,8 @@ local get_border_size = function(opts)
   return 1
 end
 
+---@param max_lines integer
+---@return integer max_lines, boolean tabline
 local calc_tabline = function(max_lines)
   local tbln = (vim.o.showtabline == 2) or (vim.o.showtabline == 1 and #api.nvim_list_tabpages() > 1)
   if tbln then
@@ -69,12 +71,12 @@ local calc_tabline = function(max_lines)
 end
 
 -- Helper function for capping over/undersized width/height, and calculating spacing
----@param cur_size number: size to be capped
+---@param cur_size integer: size to be capped
 ---@param max_size any: the maximum size, e.g. max_lines or max_columns
----@param bs number: the size of the border
----@param w_num number: the maximum number of windows of the picker in the given direction
----@param b_num number: the number of border rows/column in the given direction (when border enabled)
----@param s_num number: the number of gaps in the given direction (when border disabled)
+---@param bs integer: the size of the border
+---@param w_num integer: the maximum number of windows of the picker in the given direction
+---@param b_num integer: the number of border rows/column in the given direction (when border enabled)
+---@param s_num integer: the number of gaps in the given direction (when border disabled)
 local calc_size_and_spacing = function(cur_size, max_size, bs, w_num, b_num, s_num)
   local spacing = s_num * (1 - bs) + b_num * bs
   cur_size = math.min(cur_size, max_size)
@@ -83,7 +85,7 @@ local calc_size_and_spacing = function(cur_size, max_size, bs, w_num, b_num, s_n
 end
 
 local layout_strategies = {}
-layout_strategies._configurations = {}
+layout_strategies._configurations = {} ---@type table<string, table>
 
 --@param strategy_config table: table with keys for each option for a strategy
 --@return table: table with keys for each option (for this strategy) and with keys for each layout_strategy
@@ -106,7 +108,7 @@ local get_valid_configuration_keys = function(strategy_config)
 end
 
 local adjust_pos = function(pos, ...)
-  for _, opts in ipairs { ... } do
+  for _, opts in ipairs({ ... }) do
     opts.col = opts.col and opts.col + pos[1]
     opts.line = opts.line and opts.line + pos[2]
   end
@@ -118,11 +120,10 @@ end
 ---@param default_layout_config table?: table with the default values to configure layouts
 ---@return table: table containing the combined options (defaults and non-defaults)
 local function validate_layout_config(strategy_name, configuration, values, default_layout_config)
-  assert(strategy_name, "It is required to have a strategy name for validation.")
   local valid_configuration_keys = get_valid_configuration_keys(configuration)
 
   -- If no default_layout_config provided, check Telescope's config values
-  default_layout_config = utils.if_nil(default_layout_config, require("telescope.config").values.layout_config)
+  default_layout_config = vim.nonnil(default_layout_config, require("telescope.config").values.layout_config) --[[@as table]]
 
   local result = {}
   local get_value = function(k)
@@ -185,12 +186,12 @@ end
 
 -- List of options that are shared by more than one layout.
 local shared_options = {
-  width = { "How wide to make Telescope's entire layout", "See |resolver.resolve_width()|" },
-  height = { "How tall to make Telescope's entire layout", "See |resolver.resolve_height()|" },
+  width = { "How wide to make Telescope's entire layout", "See |telescope.resolve.resolve_width()|" },
+  height = { "How tall to make Telescope's entire layout", "See |telescope.resolve.resolve_height()|" },
   mirror = "Flip the location of the results/prompt and preview windows",
-  scroll_speed = "The number of lines to scroll through the previewer",
+  scroll_speed = "The number of lines to scroll through the previewer and the results (default: half the window height)",
   prompt_position = { "Where to place prompt window.", "Available Values: 'bottom', 'top'" },
-  anchor = { "Which edge/corner to pin the picker to", "See |resolver.resolve_anchor_pos()|" },
+  anchor = { "Which edge/corner to pin the picker to", "See |telescope.resolve.resolve_anchor_pos()|" },
   anchor_padding = {
     "Specifies an amount of additional padding around the anchor",
     "Values should be a positive integer",
@@ -245,10 +246,10 @@ end
 
 ---@param name string: the name to be assigned to the layout
 ---@param layout_config table: table where keys are the available options for the layout
----@param layout function: function with signature
+---@param layout (fun(self: Picker, max_columns: integer, max_lines: integer, layout_config: table): table) function with signature
 ---          function(self, max_columns, max_lines, layout_config): table
 ---        the returned table is the sizing and location information for the parts of the picker
----@retun function: wrapped function that inputs a validated layout_config into the `layout` function
+---@return function: wrapped function that inputs a validated layout_config into the `layout` function
 local function make_documented_layout(name, layout_config, layout)
   -- Save configuration data to be used by documentation
   layout_strategies._configurations[name] = layout_config
@@ -262,7 +263,7 @@ local function make_documented_layout(name, layout_config, layout)
       validate_layout_config(
         name,
         layout_config,
-        vim.tbl_deep_extend("keep", utils.if_nil(override_layout, {}), utils.if_nil(self.layout_config, {}))
+        vim.tbl_deep_extend("keep", vim.nonnil(override_layout, {}), vim.nonnil(self.layout_config, {}))
       )
     )
   end
@@ -294,7 +295,7 @@ end
 layout_strategies.horizontal = make_documented_layout(
   "horizontal",
   vim.tbl_extend("error", shared_options, {
-    preview_width = { "Change the width of Telescope's preview window", "See |resolver.resolve_width()|" },
+    preview_width = { "Change the width of Telescope's preview window", "See |telescope.resolve.resolve_width()|" },
     preview_cutoff = "When columns are less than this value, the preview will be disabled",
   }),
   function(self, max_columns, max_lines, layout_config)
@@ -319,7 +320,7 @@ layout_strategies.horizontal = make_documented_layout(
       -- Cap over/undersized width (with previewer)
       width, w_space = calc_size_and_spacing(width, max_columns, bs, 2, 4, 1)
 
-      preview.width = resolve.resolve_width(utils.if_nil(layout_config.preview_width, function(_, cols)
+      preview.width = resolve.resolve_width(vim.nonnil(layout_config.preview_width, function(_, cols)
         if cols < 150 then
           return math.floor(cols * 0.4)
         elseif cols < 200 then
@@ -373,7 +374,7 @@ layout_strategies.horizontal = make_documented_layout(
       results.line = preview.line
       prompt.line = results.line + results.height + 1 + bs
     else
-      error(string.format("Unknown prompt_position: %s\n%s", self.window.prompt_position, vim.inspect(layout_config)))
+      error(string.format("Unknown prompt_position: %s\n%s", layout_config.prompt_position, vim.inspect(layout_config)))
     end
 
     local anchor = layout_config.anchor or ""
@@ -401,7 +402,7 @@ layout_strategies.horizontal = make_documented_layout(
 --- The preview window is then placed in the remaining
 --- space above or below, according to `anchor` or `mirror`.
 --- Particularly useful for creating dropdown menus
---- (see |telescope.themes| and |themes.get_dropdown()|).
+--- (see |telescope.themes| and |telescope.themes.get_dropdown()|).
 ---
 --- Note that vertical anchoring, i.e. `anchor` containing
 --- `"N"` or `"S"`, will override `mirror` config. For `"N"`
@@ -438,7 +439,7 @@ layout_strategies.center = make_documented_layout(
     height = {
       "Controls the height of the results window in the center layout.",
       "Does not control the entire layout height — setting this too high can shrink or obscure the preview window.",
-      "See |resolver.resolve_height()|",
+      "See |telescope.resolve.resolve_height()|",
     },
   }),
   function(self, max_columns, max_lines, layout_config)
@@ -489,7 +490,7 @@ layout_strategies.center = make_documented_layout(
         prompt.title = { { pos = "S", text = prompt.title } }
       end
     else
-      error(string.format("Unknown prompt_position: %s\n%s", self.window.prompt_position, vim.inspect(layout_config)))
+      error(string.format("Unknown prompt_position: %s\n%s", layout_config.prompt_position, vim.inspect(layout_config)))
     end
 
     local width_padding = math.floor((max_columns - width) / 2) + bs + 1
@@ -504,16 +505,16 @@ layout_strategies.center = make_documented_layout(
     -- Vertical anchoring (S or N variations) ignores layout_config.mirror
     anchor = anchor:upper()
     local mirror
-    if anchor:find "S" then
+    if anchor:find("S") then
       mirror = false
-    elseif anchor:find "N" then
+    elseif anchor:find("N") then
       mirror = true
     else
       mirror = layout_config.mirror
     end
 
     -- Set preview position
-    local block_line = math.min(results.line, prompt.line)
+    local block_line = math.min(results.line, prompt.line) --[[@as integer]]
     if not mirror then -- Preview at top
       preview.line = 1 + bs
       preview.height = block_line - (2 + 2 * bs)
@@ -569,7 +570,7 @@ layout_strategies.cursor = make_documented_layout(
     height = shared_options.height,
     scroll_speed = shared_options.scroll_speed,
   }, {
-    preview_width = { "Change the width of Telescope's preview window", "See |resolver.resolve_width()|" },
+    preview_width = { "Change the width of Telescope's preview window", "See |telescope.resolve.resolve_width()|" },
     preview_cutoff = "When columns are less than this value, the preview will be disabled",
   }),
   function(self, max_columns, max_lines, layout_config)
@@ -600,7 +601,7 @@ layout_strategies.cursor = make_documented_layout(
       -- Cap over/undersized width (with preview)
       width, w_space = calc_size_and_spacing(width, max_columns, bs, 2, 4, 0)
 
-      preview.width = resolve.resolve_width(utils.if_nil(layout_config.preview_width, 2 / 3))(self, width, max_lines)
+      preview.width = resolve.resolve_width(vim.nonnil(layout_config.preview_width, 2 / 3))(self, width, max_lines)
       prompt.width = width - preview.width - w_space
       results.width = prompt.width
     else
@@ -613,12 +614,7 @@ layout_strategies.cursor = make_documented_layout(
     end
 
     local position = api.nvim_win_get_position(winid)
-    local winbar = (function()
-      if vim.fn.exists "&winbar" == 1 then
-        return vim.wo[winid].winbar == "" and 0 or 1
-      end
-      return 0
-    end)()
+    local winbar = vim.wo[winid].winbar == "" and 0 or 1
     local top_left = {
       line = api.nvim_win_call(winid, vim.fn.winline) + position[1] + bs + winbar,
       col = api.nvim_win_call(winid, vim.fn.wincol) + position[2],
@@ -680,7 +676,7 @@ layout_strategies.vertical = make_documented_layout(
   "vertical",
   vim.tbl_extend("error", shared_options, {
     preview_cutoff = "When lines are less than this value, the preview will be disabled",
-    preview_height = { "Change the height of Telescope's preview window", "See |resolver.resolve_height()|" },
+    preview_height = { "Change the height of Telescope's preview window", "See |telescope.resolve.resolve_height()|" },
   }),
   function(self, max_columns, max_lines, layout_config)
     local initial_options = p_window.get_initial_window_options(self)
@@ -712,8 +708,7 @@ layout_strategies.vertical = make_documented_layout(
       -- Cap over/undersized height (with previewer)
       height, h_space = calc_size_and_spacing(height, max_lines, bs, 3, 6, 2)
 
-      preview.height =
-        resolve.resolve_height(utils.if_nil(layout_config.preview_height, 0.5))(self, max_columns, height)
+      preview.height = resolve.resolve_height(vim.nonnil(layout_config.preview_height, 0.5))(self, max_columns, height)
     else
       -- Cap over/undersized height (without previewer)
       height, h_space = calc_size_and_spacing(height, max_lines, bs, 2, 4, 1)
@@ -736,7 +731,9 @@ layout_strategies.vertical = make_documented_layout(
         results.line = (preview.height == 0) and preview.line or preview.line + preview.height + (1 + bs)
         prompt.line = results.line + results.height + (1 + bs)
       else
-        error(string.format("Unknown prompt_position: %s\n%s", self.window.prompt_position, vim.inspect(layout_config)))
+        error(
+          string.format("Unknown prompt_position: %s\n%s", layout_config.prompt_position, vim.inspect(layout_config))
+        )
       end
     else
       if layout_config.prompt_position == "top" then
@@ -748,7 +745,9 @@ layout_strategies.vertical = make_documented_layout(
         prompt.line = results.line + results.height + (1 + bs)
         preview.line = prompt.line + prompt.height + (1 + bs)
       else
-        error(string.format("Unknown prompt_position: %s\n%s", self.window.prompt_position, vim.inspect(layout_config)))
+        error(
+          string.format("Unknown prompt_position: %s\n%s", layout_config.prompt_position, vim.inspect(layout_config))
+        )
       end
     end
 
@@ -772,8 +771,9 @@ layout_strategies.vertical = make_documented_layout(
   end
 )
 
---- Flex layout swaps between `horizontal` and `vertical` strategies based on the window width
----  -  Supports |layout_strategies.vertical| or |layout_strategies.horizontal| features
+--- Flex layout swaps between `horizontal` and `vertical` strategies based on the window size: vertical if there
+--- are fewer than `flip_columns` columns and at least `flip_lines` lines, horizontal otherwise
+---  -  Supports |telescope.layout_strategies.vertical| or |telescope.layout_strategies.horizontal| features
 ---
 ---@eval return require("telescope.pickers.layout_strategies")._format("flex")
 ---
@@ -781,13 +781,13 @@ layout_strategies.flex = make_documented_layout(
   "flex",
   vim.tbl_extend("error", shared_options, {
     flip_columns = "The number of columns required to move to horizontal mode",
-    flip_lines = "The number of lines required to move to horizontal mode",
+    flip_lines = "The number of lines required to move to vertical mode",
     vertical = "Options to pass when switching to vertical layout",
     horizontal = "Options to pass when switching to horizontal layout",
   }),
   function(self, max_columns, max_lines, layout_config)
-    local flip_columns = utils.if_nil(layout_config.flip_columns, layout_config.horizontal.preview_cutoff)
-    local flip_lines = utils.if_nil(layout_config.flip_lines, layout_config.vertical.preview_cutoff)
+    local flip_columns = vim.nonnil(layout_config.flip_columns, layout_config.horizontal.preview_cutoff)
+    local flip_lines = vim.nonnil(layout_config.flip_lines, layout_config.vertical.preview_cutoff)
 
     if max_columns < flip_columns and max_lines >= flip_lines then
       self.__flex_strategy = "vertical"
@@ -861,11 +861,13 @@ end)
 
 --- Bottom pane can be used to create layouts similar to "ivy".
 ---
---- For an easy ivy configuration, see |themes.get_ivy()|
+--- For an easy ivy configuration, see |telescope.themes.get_ivy()|
+---
+---@eval return require("telescope.pickers.layout_strategies")._format("bottom_pane")
 layout_strategies.bottom_pane = make_documented_layout(
   "bottom_pane",
   vim.tbl_extend("error", shared_options, {
-    preview_width = { "Change the width of Telescope's preview window", "See |resolver.resolve_width()|" },
+    preview_width = { "Change the width of Telescope's preview window", "See |telescope.resolve.resolve_width()|" },
     preview_cutoff = "When columns are less than this value, the preview will be disabled",
   }),
   function(self, max_columns, max_lines, layout_config)
@@ -877,7 +879,7 @@ layout_strategies.bottom_pane = make_documented_layout(
     local tbln
     max_lines, tbln = calc_tabline(max_lines)
 
-    local height = utils.if_nil(resolve.resolve_height(layout_config.height)(self, max_columns, max_lines), 25)
+    local height = vim.nonnil(resolve.resolve_height(layout_config.height)(self, max_columns, max_lines), 25)
     if type(layout_config.height) == "table" and type(layout_config.height.padding) == "number" then
       -- Since bottom_pane only has padding at the top, we only need half as much padding in total
       -- This doesn't match the vim help for `resolve.resolve_height`, but it matches expectations
@@ -900,7 +902,7 @@ layout_strategies.bottom_pane = make_documented_layout(
       -- Cap over/undersized width (with preview)
       local width, w_space = calc_size_and_spacing(max_columns, max_columns, bs, 2, 4, 0)
 
-      preview.width = resolve.resolve_width(utils.if_nil(layout_config.preview_width, 0.5))(self, width, max_lines)
+      preview.width = resolve.resolve_width(vim.nonnil(layout_config.preview_width, 0.5))(self, width, max_lines)
       results.width = width - preview.width - w_space
     else
       results.width = prompt.width
@@ -932,7 +934,7 @@ layout_strategies.bottom_pane = make_documented_layout(
         results.border = { 1, 1, 0, 1 }
       end
     else
-      error(string.format("Unknown prompt_position: %s\n%s", self.window.prompt_position, vim.inspect(layout_config)))
+      error(string.format("Unknown prompt_position: %s\n%s", layout_config.prompt_position, vim.inspect(layout_config)))
     end
 
     -- Col

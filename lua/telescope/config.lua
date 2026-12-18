@@ -1,22 +1,12 @@
-local strings = require "plenary.strings"
-local sorters = require "telescope.sorters"
-local os_sep = require("plenary.path").path.sep
-local utils = require "telescope.utils"
+local sorters = require("telescope.sorters")
+local utils = require("telescope.utils")
 
 -- Keep the values around between reloads
+---@type table<string, any>
 _TelescopeConfigurationValues = _TelescopeConfigurationValues or {}
 _TelescopeConfigurationPickers = _TelescopeConfigurationPickers or {}
 
-local function first_non_null(...)
-  local n = select("#", ...)
-  for i = 1, n do
-    local value = select(i, ...)
-
-    if value ~= nil then
-      return value
-    end
-  end
-end
+local nonnil = vim.nonnil
 
 -- A function that creates an amended copy of the `base` table,
 -- by replacing keys at "level 2" that match keys in "level 1" in `priority`,
@@ -27,17 +17,17 @@ local smarter_depth_2_extend = function(priority, base)
   local result = {}
   for key, val in pairs(base) do
     if type(val) ~= "table" then
-      result[key] = first_non_null(priority[key], val)
+      result[key] = nonnil(priority[key], val)
     else
       result[key] = {}
       for k, v in pairs(val) do
-        result[key][k] = first_non_null(priority[k], v)
+        result[key][k] = nonnil(priority[k], v)
       end
     end
   end
   for key, val in pairs(priority) do
     if type(val) ~= "table" then
-      result[key] = first_non_null(val, result[key])
+      result[key] = nonnil(val, result[key])
     else
       result[key] = vim.tbl_extend("keep", val, result[key] or {})
     end
@@ -63,11 +53,11 @@ config.smarter_depth_2_extend = smarter_depth_2_extend
 config.resolve_table_opts = resolve_table_opts
 
 config.values = _TelescopeConfigurationValues
-config.descriptions = {}
+config.descriptions = {} ---@type table<string, string>
 config.pickers = _TelescopeConfigurationPickers
 
 function config.set_pickers(pickers)
-  pickers = utils.if_nil(pickers, {})
+  pickers = nonnil(pickers, {})
 
   for k, v in pairs(pickers) do
     config.pickers[k] = v
@@ -113,7 +103,7 @@ local layout_config_defaults = {
 local layout_config_description = string.format(
   [[
     Determines the default configuration values for layout strategies.
-    See |telescope.layout| for details of the configurations options for
+    See |telescope.layout_strategies| for details of the configurations options for
     each strategy.
 
     Allows setting defaults for all strategies as top level options and
@@ -182,7 +172,7 @@ append(
   "horizontal",
   [[
   Determines the default layout of Telescope pickers.
-  See |telescope.layout| for details of the available strategies.
+  See |telescope.layout_strategies| for details of the available strategies.
 
   Default: 'horizontal']]
 )
@@ -192,7 +182,7 @@ append(
   nil,
   [[
   Configure the layout of Telescope pickers.
-  See |telescope.pickers.layout| for details.
+  See |telescope.layout| for details.
 
   Default: 'nil']]
 )
@@ -222,7 +212,7 @@ append(
     return vim.o.winblend
   end,
   [[
-  Configure winblend for telescope floating windows. See |winblend| for
+  Configure winblend for telescope floating windows. See |'winblend'| for
   more information. Type can be a number or a function returning a
   number
 
@@ -291,7 +281,10 @@ append(
   "border",
   true,
   [[
-  Boolean defining if borders are added to Telescope windows.
+  Boolean defining if borders are added to Telescope windows, or a list of
+  4 numbers (top, right, bottom, left; 0 for no border on that side).
+  Can also be a table with the keys "prompt", "results" and "preview" to
+  set the border per window.
 
   Default: true]]
 )
@@ -398,8 +391,13 @@ append(
   "borderchars",
   { "─", "│", "─", "│", "╭", "╮", "╯", "╰" },
   [[
-  Set the borderchars of telescope floating windows. It has to be a
-  table of 8 string values.
+  Set the borderchars of telescope floating windows: a list of 8
+  characters (top, right, bottom, left, topleft, topright, botright,
+  botleft), 2 characters (edges and corners) or 1 character (for all).
+  Each must be a single-cell character (longer strings are cut to their
+  first character).
+  Can also be a table with the keys "prompt", "results" and "preview" to
+  set the characters per window (with `[1]` as fallback).
 
   Default: { "─", "│", "─", "│", "╭", "╮", "╯", "╰" }]]
 )
@@ -429,7 +427,7 @@ append(
     -- https://github.com/nvim-telescope/telescope.nvim/issues/2929
     local prompt_width = vim.api.nvim_win_get_width(self.prompt_win)
     local cursor_col = vim.api.nvim_win_get_cursor(self.prompt_win)[2]
-    local prefix_display_width = strings.strdisplaywidth(self.prompt_prefix) --[[@as integer]]
+    local prefix_display_width = vim.fn.strdisplaywidth(self.prompt_prefix)
     local prefix_width = #self.prompt_prefix
     local prefix_shift = 0
     if prefix_display_width ~= prefix_width then
@@ -445,7 +443,8 @@ append(
   end,
   [[
   A function that determines what the virtual text looks like.
-  Signature: function(picker) -> str
+  Signature: function(picker, opts) -> string, where `opts.completed` is
+  false while the finder is still running.
 
   Default: function that shows current count / all]]
 )
@@ -519,7 +518,7 @@ append(
 append(
   "history",
   {
-    path = vim.fn.stdpath "data" .. os_sep .. "telescope_history",
+    path = vim.fs.joinpath(vim.fn.stdpath("data"), "telescope_history"),
     limit = 100,
     handler = function(...)
       return require("telescope.actions.history").get_simple_history(...)
@@ -544,7 +543,7 @@ append(
                   Default: stdpath("data")/telescope_history
     - limit:      The amount of entries that will be written in the
                   history.
-                  Warning: If limit is set to nil it will grow unbound.
+                  Warning: If limit is set to false it will grow unbound.
                   Default: 100
     - handler:    A lua function that implements the history.
                   This is meant as a developer setting for extensions to
@@ -639,7 +638,7 @@ append(
                           Important: the filetype_hook must return true or false
                           to indicate whether to continue (true) previewing or not (false),
                           respectively.
-                          Two examples:
+                          Example:
                           local putils = require("telescope.previewers.utils")
                           ... -- preview is called in telescope.setup { ... }
                             preview = {
@@ -662,14 +661,6 @@ append(
                                   return false
                                 end
                                 return true
-                              end,
-                              -- 2) Truncate lines to preview window for too large files
-                              filesize_hook = function(filepath, bufnr, opts)
-                                local path = require("plenary.path"):new(filepath)
-                                -- opts exposes winid
-                                local height = vim.api.nvim_win_get_height(opts.winid)
-                                local lines = vim.split(path:head(height), "[\r]?\n")
-                                vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
                               end,
                             }
                           The configuration recipes for relevant examples.
@@ -695,10 +686,6 @@ append(
                           Default: "╱"
       - hide_on_startup:  Hide previewer when picker starts. Previewer can be toggled
                           with actions.layout.toggle_preview.
-                          Default: false
-      - ls_short:         Determines whether to use the `--short` flag for the `ls`
-                          command when previewing directories. Otherwise will result
-                          to using `--long`.
                           Default: false
     ]]
 )
@@ -751,9 +738,10 @@ append(
   "color_devicons",
   true,
   [[
-  Boolean if devicons should be enabled or not. If set to false, the
-  text highlight group is used.
-  Hint: Coloring only works if |termguicolors| is enabled.
+  Boolean if devicons should be colored. If set to false, the icons are
+  shown with the text highlight group (use the picker option
+  `disable_devicons` to hide them).
+  Hint: Coloring only works if |'termguicolors'| is enabled.
 
   Default: true]]
 )
@@ -766,6 +754,8 @@ append(
   be used for find_files, git_files and similar.
   Hint: If you load a native sorter, you don't need to change this value,
   the native sorter will override it anyway.
+  The default sorter takes the picker option `case_mode`, see
+  |telescope.defaults.generic_sorter|.
 
   Default: require("telescope.sorters").get_fzy_sorter]]
 )
@@ -778,6 +768,23 @@ append(
   used for everything that is not a file.
   Hint: If you load a native sorter, you don't need to change this value,
   the native sorter will override it anyway.
+  The default sorter (fzy) understands fzf's query syntax:
+    `sbtrkt`   fuzzy match           `'wild`    exact match
+    `'wild'`   exact match at word boundaries
+    `^music`   prefix (exact)        `.mp3$`    suffix (exact)
+    `^foo$`    equal (exact)         `!fire`    inverse exact match
+    `!^music`  inverse prefix        `!.mp3$`   inverse suffix
+    `!'fire`   inverse fuzzy match
+  Terms separated by spaces must all match (`\ ` is a literal space); `|`
+  between terms makes them alternatives: `^core go$ | rb$ | py$`.
+  So a prompt starting with `!` excludes lines: `!ls` in
+  |telescope.builtin.command_history()| lists commands without `ls`. Start a
+  term with `'` to match a leading `!` or `^` literally: `'!ls`, `'^foo`.
+  It also takes the picker option `case_mode`, like telescope-fzf-native:
+  "ignore_case" (default), "respect_case", or "smart_case" (respect case for
+  a term that contains an uppercase letter); only ASCII letters are
+  case-insensitive. Example:
+    pickers = { symbols = { case_mode = "respect_case" } }
 
   Default: require("telescope.sorters").get_fzy_sorter]]
 )
@@ -789,7 +796,8 @@ append(
   [[
   This points to a wrapper sorter around the generic_sorter that is able
   to do prefiltering.
-  It's usually used for lsp_*_symbols and lsp_*_diagnostics
+  It's used for lsp_document_symbols, lsp_workspace_symbols, diagnostics
+  and treesitter.
 
   Default: require("telescope.sorters").prefilter]]
 )
@@ -876,8 +884,10 @@ append(
     return require("telescope.previewers").vim_buffer_cat.new(...)
   end,
   [[
-    Function pointer to the default file_previewer. It is mostly used
-    for find_files, git_files and similar.
+    Function pointer to the default file_previewer, for extensions that
+    preview files. The builtin file pickers (find_files, git_files,
+    oldfiles, ...) use the grep_previewer, since their entries can
+    contain a line and column.
     You can change this function pointer to either use your own
     previewer or use the command-line program bat as the previewer:
       require("telescope.previewers").cat.new
@@ -891,8 +901,9 @@ append(
     return require("telescope.previewers").vim_buffer_vimgrep.new(...)
   end,
   [[
-    Function pointer to the default vim_grep previewer. It is mostly
-    used for live_grep, grep_string and similar.
+    Function pointer to the default vim_grep previewer. It is used for
+    live_grep, grep_string and similar, and for the file pickers
+    (find_files, git_files, oldfiles, ...).
     You can change this function pointer to either use your own
     previewer or use the command-line program bat as the previewer:
       require("telescope.previewers").vimgrep.new
@@ -934,14 +945,14 @@ append(
 -- @param tele_defaults table: (optional) a table containing all of the defaults
 --    for telescope [defaults to `telescope_defaults`]
 function config.set_defaults(user_defaults, tele_defaults)
-  user_defaults = utils.if_nil(user_defaults, {})
-  tele_defaults = utils.if_nil(tele_defaults, telescope_defaults)
+  user_defaults = nonnil(user_defaults, {})
+  tele_defaults = nonnil(tele_defaults, telescope_defaults)
 
   local function get(name, default_val)
     if name == "layout_config" then
       return smarter_depth_2_extend(
-        utils.if_nil(user_defaults[name], {}),
-        vim.tbl_deep_extend("keep", utils.if_nil(config.values[name], {}), utils.if_nil(default_val, {}))
+        nonnil(user_defaults[name], {}),
+        vim.tbl_deep_extend("keep", nonnil(config.values[name], {}), nonnil(default_val, {}))
       )
     end
     if name == "history" or name == "cache_picker" or name == "preview" then
@@ -949,22 +960,22 @@ function config.set_defaults(user_defaults, tele_defaults)
         return false
       end
       if user_defaults[name] == true then
-        return utils.if_nil(config.values[name], {})
+        return nonnil(config.values[name], {})
       end
 
       return smarter_depth_2_extend(
-        utils.if_nil(user_defaults[name], {}),
-        vim.tbl_deep_extend("keep", utils.if_nil(config.values[name], {}), utils.if_nil(default_val, {}))
+        nonnil(user_defaults[name], {}),
+        vim.tbl_deep_extend("keep", nonnil(config.values[name], {}), nonnil(default_val, {}))
       )
     end
-    return first_non_null(user_defaults[name], config.values[name], default_val)
+    return nonnil(user_defaults[name], config.values[name], default_val)
   end
 
   local function set(name, default_val, description)
     assert(description, "Config values must always have a description")
 
     config.values[name] = get(name, default_val)
-    config.descriptions[name] = strings.dedent(description)
+    config.descriptions[name] = description
   end
 
   for key, info in pairs(tele_defaults) do

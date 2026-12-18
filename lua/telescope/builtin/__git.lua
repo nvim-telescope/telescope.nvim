@@ -1,16 +1,15 @@
+local fn = vim.fn
 local api = vim.api
 
-local actions = require "telescope.actions"
-local action_state = require "telescope.actions.state"
-local finders = require "telescope.finders"
-local make_entry = require "telescope.make_entry"
-local operators = require "telescope.operators"
-local pickers = require "telescope.pickers"
-local previewers = require "telescope.previewers"
-local utils = require "telescope.utils"
-local entry_display = require "telescope.pickers.entry_display"
-local strings = require "plenary.strings"
-local Path = require "plenary.path"
+local actions = require("telescope.actions")
+local action_state = require("telescope.actions.state")
+local finders = require("telescope.finders")
+local make_entry = require("telescope.make_entry")
+local operators = require("telescope.operators")
+local pickers = require("telescope.pickers")
+local previewers = require("telescope.previewers")
+local utils = require("telescope.utils")
+local entry_display = require("telescope.pickers.entry_display")
 
 local conf = require("telescope.config").values
 local git_command = utils.__git_command
@@ -31,8 +30,8 @@ git.files = function(opts)
     return
   end
 
-  local show_untracked = utils.if_nil(opts.show_untracked, false)
-  local recurse_submodules = utils.if_nil(opts.recurse_submodules, false)
+  local show_untracked = vim.nonnil(opts.show_untracked, false)
+  local recurse_submodules = vim.nonnil(opts.recurse_submodules, false)
   if show_untracked and recurse_submodules then
     utils.notify("builtin.git_files", {
       msg = "Git does not support both --others and --recurse-submodules",
@@ -43,8 +42,8 @@ git.files = function(opts)
 
   -- By creating the entry maker after the cwd options,
   -- we ensure the maker uses the cwd options when being created.
-  opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_file(opts))
-  opts.git_command = utils.if_nil(
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_file(opts))
+  opts.git_command = vim.nonnil(
     opts.git_command,
     git_command({ "-c", "core.quotepath=false", "ls-files", "--exclude-standard", "--cached" }, opts)
   )
@@ -54,11 +53,11 @@ git.files = function(opts)
       prompt_title = "Git Files",
       __locations_input = true,
       finder = finders.new_oneshot_job(
-        utils.flatten {
+        utils.flatten({
           opts.git_command,
           show_untracked and "--others" or nil,
           recurse_submodules and "--recurse-submodules" or nil,
-        },
+        }),
         opts
       ),
       previewer = conf.grep_previewer(opts),
@@ -69,14 +68,14 @@ end
 
 ---@param opts telescope.builtin.git_commits.opts
 git.commits = function(opts)
-  opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_git_commits(opts))
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_git_commits(opts))
   opts.git_command =
-    utils.if_nil(opts.git_command, git_command({ "log", "--pretty=oneline", "--abbrev-commit", "--", "." }, opts))
+    vim.nonnil(opts.git_command, git_command({ "log", "--pretty=oneline", "--abbrev-commit", "--", "." }, opts))
 
   pickers
     .new(opts, {
       prompt_title = "Git Commits",
-      finder = finders.new_oneshot_job(opts.git_command, opts),
+      finder = finders.new_oneshot_job(opts.git_command --[[@as string[] ]], opts),
       previewer = {
         previewers.git_commit_diff_to_parent.new(opts),
         previewers.git_commit_diff_to_head.new(opts),
@@ -96,9 +95,9 @@ git.commits = function(opts)
 end
 
 git.stash = function(opts)
-  opts.show_branch = utils.if_nil(opts.show_branch, true)
-  opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_git_stash(opts))
-  opts.git_command = utils.if_nil(opts.git_command, git_command({ "--no-pager", "stash", "list" }, opts))
+  opts.show_branch = vim.nonnil(opts.show_branch, true)
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_git_stash(opts))
+  opts.git_command = vim.nonnil(opts.git_command, git_command({ "--no-pager", "stash", "list" }, opts))
 
   pickers
     .new(opts, {
@@ -116,7 +115,7 @@ end
 
 local get_current_buf_line = function(winnr)
   local lnum = api.nvim_win_get_cursor(winnr)[1]
-  return vim.trim(api.nvim_buf_get_lines(api.nvim_win_get_buf(winnr), lnum - 1, lnum, false)[1])
+  return vim.trim(api.nvim_buf_get_lines(api.nvim_win_get_buf(winnr), lnum - 1, lnum, false)[1] or "")
 end
 
 local bcommits_picker = function(opts, title, finder)
@@ -133,7 +132,7 @@ local bcommits_picker = function(opts, title, finder)
     attach_mappings = function()
       actions.select_default:replace(actions.git_checkout_current_buffer)
       local transfrom_file = function()
-        return opts.current_file and Path:new(opts.current_file):make_relative(opts.cwd) or ""
+        return opts.current_file and utils.make_relative(opts.current_file, opts.cwd) or ""
       end
 
       local get_buffer_of_orig = function(selection)
@@ -146,17 +145,17 @@ local bcommits_picker = function(opts, title, finder)
         return bufnr
       end
 
-      local vimdiff = function(selection, command)
+      local vimdiff = function(selection, split)
         local ft = vim.bo.filetype
-        vim.cmd "diffthis"
+        vim.cmd.diffthis()
 
         local bufnr = get_buffer_of_orig(selection)
-        vim.cmd(string.format("%s %s", command, bufnr))
+        vim.cmd.sbuffer({ count = bufnr, mods = { split = split, vertical = split == "aboveleft" } })
         vim.bo.filetype = ft
-        vim.cmd "diffthis"
+        vim.cmd.diffthis()
 
         api.nvim_create_autocmd("WinClosed", {
-          buffer = bufnr,
+          buf = bufnr,
           nested = true,
           once = true,
           callback = function()
@@ -168,20 +167,20 @@ local bcommits_picker = function(opts, title, finder)
       actions.select_vertical:replace(function(prompt_bufnr)
         actions.close(prompt_bufnr)
         local selection = action_state.get_selected_entry()
-        vimdiff(selection, "leftabove vert sbuffer")
+        vimdiff(selection, "aboveleft")
       end)
 
       actions.select_horizontal:replace(function(prompt_bufnr)
         actions.close(prompt_bufnr)
         local selection = action_state.get_selected_entry()
-        vimdiff(selection, "belowright sbuffer")
+        vimdiff(selection, "belowright")
       end)
 
       actions.select_tab:replace(function(prompt_bufnr)
         actions.close(prompt_bufnr)
         local selection = action_state.get_selected_entry()
-        vim.cmd("tabedit " .. transfrom_file())
-        vimdiff(selection, "leftabove vert sbuffer")
+        utils.edit_file("tabedit", transfrom_file())
+        vimdiff(selection, "aboveleft")
       end)
       return true
     end,
@@ -191,17 +190,17 @@ end
 ---@param opts telescope.builtin.git_bcommits.opts
 git.bcommits = function(opts)
   opts.current_line = (opts.current_file == nil) and get_current_buf_line(opts.winnr) or nil
-  opts.current_file = utils.if_nil(opts.current_file, api.nvim_buf_get_name(opts.bufnr))
-  opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_git_commits(opts))
+  opts.current_file = vim.nonnil(opts.current_file, api.nvim_buf_get_name(opts.bufnr))
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_git_commits(opts))
   opts.git_command =
-    utils.if_nil(opts.git_command, git_command({ "log", "--pretty=oneline", "--abbrev-commit", "--follow" }, opts))
+    vim.nonnil(opts.git_command, git_command({ "log", "--pretty=oneline", "--abbrev-commit", "--follow" }, opts))
 
   local title = "Git BCommits"
   local finder = finders.new_oneshot_job(
-    utils.flatten {
+    utils.flatten({
       opts.git_command,
       opts.current_file,
-    },
+    }),
     opts
   )
   bcommits_picker(opts, title, finder):find()
@@ -210,40 +209,40 @@ end
 ---@param opts telescope.builtin.git_bcommits_range.opts
 git.bcommits_range = function(opts)
   opts.current_line = (opts.current_file == nil) and get_current_buf_line(opts.winnr) or nil
-  opts.current_file = utils.if_nil(opts.current_file, api.nvim_buf_get_name(opts.bufnr))
-  opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_git_commits(opts))
-  opts.git_command = utils.if_nil(
+  opts.current_file = vim.nonnil(opts.current_file, api.nvim_buf_get_name(opts.bufnr))
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_git_commits(opts))
+  opts.git_command = vim.nonnil(
     opts.git_command,
     git_command({ "log", "--pretty=oneline", "--abbrev-commit", "--no-patch", "-L" }, opts)
   )
-  local visual = string.find(vim.fn.mode(), "[vV]") ~= nil
+  local visual = string.find(fn.mode(), "[vV]") ~= nil
 
   local line_number_first = opts.from
-  local line_number_last = utils.if_nil(opts.to, line_number_first)
+  local line_number_last = vim.nonnil(opts.to, line_number_first)
   if visual then
-    line_number_first = utils.if_nil(line_number_first, vim.fn.line "v")
-    line_number_last = utils.if_nil(line_number_last, vim.fn.line ".")
+    line_number_first = vim.nonnil(line_number_first, fn.line("v"))
+    line_number_last = vim.nonnil(line_number_last, fn.line("."))
   elseif opts.operator then
     opts.operator = false
     opts.operator_callback = true
     operators.run_operator(git.bcommits_range, opts)
     return
   elseif opts.operator_callback then
-    line_number_first = vim.fn.line "'["
-    line_number_last = vim.fn.line "']"
+    line_number_first = fn.line("'[")
+    line_number_last = fn.line("']")
   elseif line_number_first == nil then
-    line_number_first = utils.if_nil(line_number_first, vim.fn.line ".")
-    line_number_last = utils.if_nil(line_number_last, vim.fn.line ".")
+    line_number_first = fn.line(".")
+    line_number_last = vim.nonnil(line_number_last, fn.line("."))
   end
   local line_range =
-    string.format("%d,%d:%s", line_number_first, line_number_last, Path:new(opts.current_file):make_relative(opts.cwd))
+    string.format("%d,%d:%s", line_number_first, line_number_last, utils.make_relative(opts.current_file, opts.cwd))
 
   local title = "Git BCommits in range"
   local finder = finders.new_oneshot_job(
-    utils.flatten {
+    utils.flatten({
       opts.git_command,
       line_range,
-    },
+    }),
     opts
   )
   bcommits_picker(opts, title, finder):find()
@@ -262,7 +261,7 @@ git.branches = function(opts)
     opts
   )
 
-  local show_remote_tracking_branches = utils.if_nil(opts.show_remote_tracking_branches, true)
+  local show_remote_tracking_branches = vim.nonnil(opts.show_remote_tracking_branches, true)
 
   local results = {}
   local widths = {
@@ -302,7 +301,7 @@ git.branches = function(opts)
 
     entry.name = string.sub(entry.refname, string.len(prefix) + 1)
     for key, value in pairs(widths) do
-      widths[key] = math.max(value, strings.strdisplaywidth(entry[key] or ""))
+      widths[key] = math.max(value, fn.strdisplaywidth(entry[key] or ""))
     end
     if string.len(entry.upstream) > 0 then
       widths.upstream_indicator = 2
@@ -316,7 +315,7 @@ git.branches = function(opts)
     return
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     items = {
       { width = 1 },
@@ -326,23 +325,23 @@ git.branches = function(opts)
       { width = widths.upstream },
       { width = widths.committerdate },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.head },
       { entry.name, "TelescopeResultsIdentifier" },
       { entry.authorname },
       { string.len(entry.upstream) > 0 and "=>" or "" },
       { entry.upstream, "TelescopeResultsIdentifier" },
       { entry.committerdate },
-    }
+    })
   end
 
   pickers
     .new(opts, {
       prompt_title = "Git Branches",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = results,
         entry_maker = function(entry)
           entry.value = entry.name
@@ -350,7 +349,7 @@ git.branches = function(opts)
           entry.display = make_display
           return make_entry.set_default_entry_mt(entry, opts)
         end,
-      },
+      }),
       previewer = previewers.git_branch_log.new(opts),
       sorter = conf.file_sorter(opts),
       attach_mappings = function(_, map)
@@ -378,13 +377,13 @@ git.status = function(opts)
   end
 
   local args = { "status", "-z", "--", "." }
+  if vim.nonnil(opts.expand_dir, true) then
+    table.insert(args, #args - 1, "-uall")
+  end
 
   local gen_new_finder = function()
-    if utils.if_nil(opts.expand_dir, true) then
-      table.insert(args, #args - 1, "-uall")
-    end
     local git_cmd = git_command(args, opts)
-    opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_git_status(opts))
+    opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_git_status(opts))
     opts.split_char = "\0"
     return finders.new_oneshot_job(git_cmd, opts)
   end
@@ -422,7 +421,7 @@ git.status = function(opts)
         end,
       },
       attach_mappings = function(prompt_bufnr, map)
-        actions.git_staging_toggle:enhance {
+        actions.git_staging_toggle:enhance({
           post = function()
             local picker = action_state.get_current_picker(prompt_bufnr)
 
@@ -437,7 +436,7 @@ git.status = function(opts)
             -- refresh
             picker:refresh(gen_new_finder(), { reset_prompt = false })
           end,
-        }
+        })
 
         map({ "i", "n" }, "<tab>", actions.git_staging_toggle)
         return true
@@ -465,22 +464,14 @@ local try_worktrees = function(opts)
   error(opts.cwd .. " is not a git directory")
 end
 
-local current_path_toplevel = function()
-  local gitdir = vim.fn.finddir(".git", vim.fn.expand "%:p" .. ";")
-  if gitdir == "" then
-    return nil
-  end
-  return Path:new(gitdir):parent():absolute()
-end
-
 local set_opts_cwd = function(opts)
-  opts.use_git_root = utils.if_nil(opts.use_git_root, true)
+  opts.use_git_root = vim.nonnil(opts.use_git_root, true)
   if opts.cwd then
     opts.cwd = utils.path_expand(opts.cwd)
   elseif opts.use_file_path then
-    opts.cwd = current_path_toplevel()
+    opts.cwd = vim.fs.root(0, ".git")
     if not opts.cwd then
-      opts.cwd = vim.fn.expand "%:p:h"
+      opts.cwd = fn.expand("%:p:h")
       try_worktrees(opts)
       return
     end
@@ -509,7 +500,7 @@ end
 local function apply_checks(mod)
   for k, v in pairs(mod) do
     mod[k] = function(opts)
-      opts = utils.if_nil(opts, {})
+      opts = vim.nonnil(opts, {})
 
       set_opts_cwd(opts)
       v(opts)

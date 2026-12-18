@@ -15,9 +15,9 @@
 --- - display string|function: is either a string of the text that is being
 ---   displayed or a function receiving the entry at a later stage, when the entry
 ---   is actually being displayed. A function can be useful here if a complex
----   calculation has to be done. `make_entry` can also return a second value -
----   a highlight array which will then apply to the line. Highlight entry in
----   this array has the following signature `{ { start_col, end_col }, hl_group }`
+---   calculation has to be done. The `display` function can also return a second
+---   value - a highlight array which will then apply to the line. Highlight entry
+---   in this array has the following signature `{ { start_col, end_col }, hl_group }`
 --- - filename string (optional): will be interpreted by the default `<cr>` action as
 ---   open this file
 --- - bufnr number (optional): will be interpreted by the default `<cr>` action as open
@@ -27,16 +27,18 @@
 --- - col number (optional): col value which will be interpreted by the default `<cr>`
 ---   action as a jump to this column
 ---
---- For more information on easier displaying, see |telescope.pickers.entry_display|
+--- For more information on easier displaying, see |telescope.pickers_entry_display|
 ---
---- TODO: Document something we call `entry_index`
+--- The entry makers take an `entry_index` option: a table that maps entry keys to
+--- functions `function(entry, opts) -> value, save`, which compute the value of a
+--- key the entry doesn't have (and store it in the entry if `save` is true).
 
+local fs = vim.fs
+local fn = vim.fn
 local api = vim.api
 
-local entry_display = require "telescope.pickers.entry_display"
-local utils = require "telescope.utils"
-local strings = require "plenary.strings"
-local Path = require "plenary.path"
+local entry_display = require("telescope.pickers.entry_display")
+local utils = require("telescope.utils")
 
 local treesitter_type_highlight = {
   ["associated"] = "TSConstant",
@@ -64,7 +66,7 @@ local lsp_type_highlight = {
 local get_filename_fn = function()
   local bufnr_name_cache = {}
   return function(bufnr)
-    bufnr = utils.if_nil(bufnr, 0)
+    bufnr = vim.nonnil(bufnr, 0)
     local c = bufnr_name_cache[bufnr]
     if c then
       return c
@@ -182,7 +184,8 @@ do
       end
 
       if k == "path" then
-        local retpath = Path:new({ t.cwd, t.value }):absolute()
+        local retpath = utils.is_absolute(t.value) and t.value
+          or fs.normalize(fs.joinpath(t.cwd, t.value), { plain = true })
         if not vim.uv.fs_access(retpath, "R") then
           retpath = t.value
         end
@@ -195,11 +198,11 @@ do
     if opts.file_entry_encoding then
       return function(line)
         line = vim.iconv(line, opts.file_entry_encoding, "utf8")
-        return setmetatable({ line }, mt_file_entry)
+        return setmetatable({ utils.normalize_sep(line) }, mt_file_entry)
       end
     else
       return function(line)
-        return setmetatable({ line }, mt_file_entry)
+        return setmetatable({ utils.normalize_sep(line) }, mt_file_entry)
       end
     end
   end
@@ -213,19 +216,10 @@ do
 
   -- Gets called only once to parse everything out for the vimgrep, after that looks up directly.
   local parse_with_col = function(t)
-    local _, _, filename, lnum, col, text = string.find(t.value, [[(..-):(%d+):(%d+):(.*)]])
+    local _, _, filename, lnum_s, col_s, text = string.find(t.value, [[(..-):(%d+):(%d+):(.*)]])
+    local lnum, col = tonumber(lnum_s), tonumber(col_s)
 
-    local ok
-    ok, lnum = pcall(tonumber, lnum)
-    if not ok then
-      lnum = nil
-    end
-
-    ok, col = pcall(tonumber, col)
-    if not ok then
-      col = nil
-    end
-
+    filename = filename and utils.normalize_sep(filename)
     t.filename = filename
     t.lnum = lnum
     t.col = col
@@ -235,14 +229,10 @@ do
   end
 
   local parse_without_col = function(t)
-    local _, _, filename, lnum, text = string.find(t.value, [[(..-):(%d+):(.*)]])
+    local _, _, filename, lnum_s, text = string.find(t.value, [[(..-):(%d+):(.*)]])
+    local lnum = tonumber(lnum_s)
 
-    local ok
-    ok, lnum = pcall(tonumber, lnum)
-    if not ok then
-      lnum = nil
-    end
-
+    filename = filename and utils.normalize_sep(filename)
     t.filename = filename
     t.lnum = lnum
     t.col = nil
@@ -252,7 +242,7 @@ do
   end
 
   local parse_only_filename = function(t)
-    t.filename = t.value
+    t.filename = utils.normalize_sep(t.value)
     t.lnum = nil
     t.col = nil
     t.text = ""
@@ -273,15 +263,15 @@ do
 
     local disable_devicons = opts.disable_devicons
     local disable_coordinates = opts.disable_coordinates
-    local show_line = utils.if_nil(opts.show_line, true)
+    local show_line = vim.nonnil(opts.show_line, true)
     local only_sort_text = opts.only_sort_text
 
     local execute_keys = {
       path = function(t)
-        if Path:new(t.filename):is_absolute() then
+        if utils.is_absolute(t.filename) then
           return t.filename, false
         else
-          return Path:new({ t.cwd, t.filename }):absolute(), false
+          return fs.normalize(fs.joinpath(t.cwd, t.filename), { plain = true }), false
         end
       end,
 
@@ -374,21 +364,21 @@ do
 end
 
 function make_entry.gen_from_git_stash(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     items = {
       { width = 10 },
       opts.show_branch and { width = 15 } or "",
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.value, "TelescopeResultsLineNr" },
       opts.show_branch and { entry.branch_name, "TelescopeResultsIdentifier" } or "",
       entry.commit_info,
-    }
+    })
   end
 
   return function(entry)
@@ -414,19 +404,19 @@ end
 function make_entry.gen_from_git_commits(opts)
   opts = opts or {}
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     items = {
       { width = 8 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.value, "TelescopeResultsIdentifier" },
       entry.msg,
-    }
+    })
   end
 
   return function(entry)
@@ -453,7 +443,7 @@ end
 
 function make_entry.gen_from_quickfix(opts)
   opts = opts or {}
-  local show_line = utils.if_nil(opts.show_line, true)
+  local show_line = vim.nonnil(opts.show_line, true)
 
   local hidden = utils.is_path_hidden(opts)
 
@@ -478,7 +468,7 @@ function make_entry.gen_from_quickfix(opts)
 
   local get_filename = get_filename_fn()
   return function(entry)
-    local filename = utils.if_nil(entry.filename, get_filename(entry.bufnr))
+    local filename = vim.nonnil(entry.filename, get_filename(entry.bufnr))
 
     return make_entry.set_default_entry_mt({
       value = entry,
@@ -511,7 +501,7 @@ function make_entry.gen_from_lsp_symbols(opts)
 
   local hidden = utils.is_path_hidden(opts)
   if not hidden then
-    table.insert(display_items, 1, { width = utils.if_nil(opts.fname_width, 30) })
+    table.insert(display_items, 1, { width = vim.nonnil(opts.fname_width, 30) })
   end
 
   if opts.show_line then
@@ -519,29 +509,29 @@ function make_entry.gen_from_lsp_symbols(opts)
     table.insert(display_items, #display_items, { width = opts.symbol_type_width or 8 })
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     hl_chars = { ["["] = "TelescopeBorder", ["]"] = "TelescopeBorder" },
     items = display_items,
-  }
-  local type_highlight = utils.if_nil(opts.symbol_highlights or lsp_type_highlight)
+  })
+  local type_highlight = vim.nonnil(opts.symbol_highlights or lsp_type_highlight)
 
   local make_display = function(entry)
     local msg
 
     if opts.show_line then
-      msg = vim.trim(utils.if_nil(api.nvim_buf_get_lines(bufnr, entry.lnum - 1, entry.lnum, false)[1], ""))
+      msg = vim.trim(api.nvim_buf_get_lines(bufnr, entry.lnum - 1, entry.lnum, false)[1] or "")
     end
 
     if hidden then
-      return displayer {
+      return displayer({
         entry.symbol_name,
         { entry.symbol_type:lower(), type_highlight[entry.symbol_type] },
         msg,
-      }
+      })
     else
       local display_path, path_style = utils.transform_path(opts, entry.filename)
-      return displayer {
+      return displayer({
         {
           display_path,
           function()
@@ -551,15 +541,15 @@ function make_entry.gen_from_lsp_symbols(opts)
         entry.symbol_name,
         { entry.symbol_type:lower(), type_highlight[entry.symbol_type] },
         msg,
-      }
+      })
     end
   end
 
   local get_filename = get_filename_fn()
   return function(entry)
-    local filename = utils.if_nil(entry.filename, get_filename(entry.bufnr))
+    local filename = vim.nonnil(entry.filename, get_filename(entry.bufnr))
     local symbol_msg = entry.text
-    local symbol_type, symbol_name = symbol_msg:match "%[(.+)%]%s+(.*)"
+    local symbol_type, symbol_name = symbol_msg:match("%[(.+)%]%s+(.*)")
     local ordinal = ""
     if not hidden and filename then
       ordinal = filename .. " "
@@ -589,10 +579,10 @@ function make_entry.gen_from_buffer(opts)
   local icon_width = 0
   if not disable_devicons then
     local icon, _ = utils.get_devicons("fname", disable_devicons)
-    icon_width = strings.strdisplaywidth(icon)
+    icon_width = fn.strdisplaywidth(icon)
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     items = {
       { width = opts.bufnr_width },
@@ -600,7 +590,7 @@ function make_entry.gen_from_buffer(opts)
       { width = icon_width },
       { remaining = true },
     },
-  }
+  })
 
   local cwd = utils.path_expand(opts.cwd or vim.uv.cwd())
 
@@ -613,7 +603,7 @@ function make_entry.gen_from_buffer(opts)
     end
     local icon, hl_group = utils.get_devicons(entry.filename, disable_devicons)
 
-    return displayer {
+    return displayer({
       { entry.bufnr, "TelescopeResultsNumber" },
       { entry.indicator, "TelescopeResultsComment" },
       { icon, hl_group },
@@ -623,12 +613,12 @@ function make_entry.gen_from_buffer(opts)
           return path_style
         end,
       },
-    }
+    })
   end
 
   return function(entry)
     local filename = entry.info.name ~= "" and entry.info.name or nil
-    local bufname = filename and Path:new(filename):normalize(cwd) or "[No Name]"
+    local bufname = filename and utils.display_path(filename, cwd) or "[No Name]"
 
     local hidden = entry.info.hidden == 1 and "h" or "a"
     local readonly = vim.bo[entry.bufnr].readonly and "=" or " "
@@ -675,15 +665,16 @@ function make_entry.gen_from_treesitter(opts)
     table.insert(display_items, 2, { width = 6 })
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     items = display_items,
-  }
+  })
 
   local type_highlight = opts.symbol_highlights or treesitter_type_highlight
 
   local make_display = function(entry)
-    local msg = api.nvim_buf_get_lines(bufnr, entry.lnum, entry.lnum, false)[1] or ""
+    local lnum = entry.lnum ---@type integer
+    local msg = api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or ""
     msg = vim.trim(msg)
 
     local display_columns = {
@@ -725,8 +716,8 @@ function make_entry.gen_from_packages(opts)
   opts = opts or {}
 
   local make_display = function(module_name)
-    local p_path = package.searchpath(module_name, package.path) or ""
-    local display = string.format("%-" .. opts.column_len .. "s : %s", module_name, vim.fn.fnamemodify(p_path, ":~:."))
+    local p_path = utils.__module_path(module_name) or ""
+    local display = string.format("%-" .. opts.column_len .. "s : %s", module_name, utils.display_path(p_path))
 
     return display
   end
@@ -755,23 +746,23 @@ function make_entry.gen_from_apropos(opts)
     end
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     items = {
       { width = 30 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.keyword, "TelescopeResultsFunction" },
       entry.description,
-    }
+    })
   end
 
   return function(line)
-    local keyword, cmd, section, desc = line:match "^((.-)%s*%(([^)]+)%).-)%s+%-%s+(.*)$"
+    local keyword, cmd, section, desc = line:match("^((.-)%s*%(([^)]+)%).-)%s+%-%s+(.*)$")
     -- apropos might return alternatives for the cmd which are split on `,` and breaks everything else
     -- for example on void linux it will return `alacritty, Alacritty` which will later result in
     -- `man 1 alacritty, Alacritty`. So we just take the first one.
@@ -806,25 +797,25 @@ function make_entry.gen_from_marks(opts)
 end
 
 function make_entry.gen_from_registers(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " ",
     hl_chars = { ["["] = "TelescopeBorder", ["]"] = "TelescopeBorder" },
     items = {
       { width = 3 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
     local content = entry.content
-    return displayer {
+    return displayer({
       { "[" .. entry.value .. "]", "TelescopeResultsNumber" },
       type(content) == "string" and content:gsub("\n", "\\n") or content,
-    }
+    })
   end
 
   return function(entry)
-    local contents = vim.fn.getreg(entry, 1)
+    local contents = fn.getreg(entry, 1)
     return make_entry.set_default_entry_mt({
       value = entry,
       ordinal = string.format("%s %s", entry, contents),
@@ -839,7 +830,7 @@ function make_entry.gen_from_keymaps(opts)
     if entry.callback and not entry.desc then
       return require("telescope.actions.utils")._get_anon_function_name(debug.getinfo(entry.callback))
     end
-    return utils.if_nil(entry.desc, entry.rhs):gsub("\n", "\\n")
+    return vim.nonnil(entry.desc, entry.rhs):gsub("\n", "\\n")
   end
 
   local function get_lhs(entry)
@@ -857,7 +848,7 @@ function make_entry.gen_from_keymaps(opts)
     return ret
   end
 
-  local displayer = require("telescope.pickers.entry_display").create {
+  local displayer = entry_display.create({
     separator = "▏",
     items = {
       { width = 3 },
@@ -865,14 +856,14 @@ function make_entry.gen_from_keymaps(opts)
       { width = 2 },
       { remaining = true },
     },
-  }
+  })
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       entry.mode,
       get_lhs(entry),
       get_attr(entry),
       get_desc(entry),
-    }
+    })
   end
 
   return function(entry)
@@ -906,42 +897,42 @@ function make_entry.gen_from_highlights(opts)
 end
 
 function make_entry.gen_from_picker(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " │ ",
     items = {
       { width = 0.5 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       entry.value.prompt_title,
       entry.value.default_text,
-    }
+    })
   end
 
   return function(entry)
     return make_entry.set_default_entry_mt({
       value = entry,
       text = entry.prompt_title,
-      ordinal = string.format("%s %s", entry.prompt_title, utils.if_nil(entry.default_text, "")),
+      ordinal = string.format("%s %s", entry.prompt_title, vim.nonnil(entry.default_text, "")),
       display = make_display,
     }, opts)
   end
 end
 
 function make_entry.gen_from_buffer_lines(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " │ ",
     items = {
       { width = 5 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.lnum, opts.lnum_highlight_group or "TelescopeResultsSpecialComment" },
       {
         entry.text,
@@ -962,7 +953,7 @@ function make_entry.gen_from_buffer_lines(opts)
           return result
         end,
       },
-    }
+    })
   end
 
   return function(entry)
@@ -981,7 +972,7 @@ function make_entry.gen_from_buffer_lines(opts)
 end
 
 function make_entry.gen_from_vimoptions(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = "",
     hl_chars = { ["["] = "TelescopeBorder", ["]"] = "TelescopeBorder" },
     items = {
@@ -990,15 +981,15 @@ function make_entry.gen_from_vimoptions(opts)
       { width = 11 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.value.name, "Keyword" },
       { "[" .. entry.value.type .. "]", "Type" },
       { "[" .. entry.value.scope .. "]", "Identifier" },
       utils.display_termcodes(tostring(entry.value.value)),
-    }
+    })
   end
 
   return function(o)
@@ -1020,9 +1011,10 @@ end
 function make_entry.gen_from_ctags(opts)
   opts = opts or {}
 
-  local show_kind = utils.if_nil(opts.show_kind, true)
+  local show_kind = vim.nonnil(opts.show_kind, true)
   local cwd = utils.path_expand(opts.cwd or vim.uv.cwd())
-  local current_file = Path:new(api.nvim_buf_get_name(opts.bufnr)):normalize(cwd)
+  -- compare tag files and the current buffer relative to `cwd` (tag files are usually relative)
+  local current_file = fs.normalize(utils.make_relative(api.nvim_buf_get_name(opts.bufnr), cwd))
 
   local display_items = {
     { width = 16 },
@@ -1032,7 +1024,7 @@ function make_entry.gen_from_ctags(opts)
   local idx = 1
   local hidden = utils.is_path_hidden(opts)
   if not hidden then
-    table.insert(display_items, idx, { width = utils.if_nil(opts.fname_width, 30) })
+    table.insert(display_items, idx, { width = vim.nonnil(opts.fname_width, 30) })
     idx = idx + 1
   end
 
@@ -1040,10 +1032,10 @@ function make_entry.gen_from_ctags(opts)
     table.insert(display_items, idx, { width = 30 })
   end
 
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = " │ ",
     items = display_items,
-  }
+  })
 
   local make_display = function(entry)
     local display_path, path_style = utils.transform_path(opts, entry.filename)
@@ -1054,12 +1046,12 @@ function make_entry.gen_from_ctags(opts)
     end
 
     if hidden then
-      return displayer {
+      return displayer({
         entry.tag,
         scode,
-      }
+      })
     else
-      return displayer {
+      return displayer({
         {
           display_path,
           function()
@@ -1069,7 +1061,7 @@ function make_entry.gen_from_ctags(opts)
         entry.kind,
         entry.tag,
         scode,
-      }
+      })
     end
   end
 
@@ -1081,7 +1073,7 @@ function make_entry.gen_from_ctags(opts)
     end
 
     if k == "path" then
-      local retpath = Path:new({ t.filename }):absolute()
+      local retpath = fs.abspath(t.filename)
       if not vim.uv.fs_access(retpath, "R") then
         retpath = t.filename
       end
@@ -1104,13 +1096,11 @@ function make_entry.gen_from_ctags(opts)
     end
     local kind = string.match(extension_fields or "", "kind:(%S+)")
 
-    if Path.path.sep == "\\" then
-      file = string.gsub(file, "/", "\\")
-    end
+    file = utils.normalize_sep(file)
 
     if opts.only_current_file then
       if current_file_cache[file] == nil then
-        current_file_cache[file] = Path:new(file):normalize(cwd) == current_file
+        current_file_cache[file] = fs.normalize(utils.make_relative(file, cwd)) == current_file
       end
 
       if current_file_cache[file] == false then
@@ -1149,30 +1139,13 @@ function make_entry.gen_from_diagnostics(opts)
   end
 
   local type_diagnostic = vim.diagnostic.severity
-  local signs = (function()
-    if opts.no_sign then
-      return
-    end
-    local signs = {}
+  local signs
+  if not opts.no_sign then
+    signs = {}
     for num, severity in ipairs(type_diagnostic) do
-      local sign = diagnostic_signs[num]
-      if not sign then
-        local status
-        status, sign = pcall(function()
-          -- only the first char is upper all others are lowercase
-          return vim.trim(
-            vim.fn.sign_getdefined("DiagnosticSign" .. severity:lower():gsub("^%l", string.upper))[1].text
-          )
-        end)
-
-        if not status then
-          sign = severity:sub(1, 1)
-        end
-      end
-      signs[severity] = sign
+      signs[severity] = diagnostic_signs[num] or severity:sub(1, 1)
     end
-    return signs
-  end)()
+  end
 
   local sign_width
   if opts.disable_coordinates then
@@ -1185,7 +1158,7 @@ function make_entry.gen_from_diagnostics(opts)
     { width = sign_width },
     { remaining = true },
   }
-  local line_width = utils.if_nil(opts.line_width, 0.5)
+  local line_width = vim.nonnil(opts.line_width, 0.5)
   local line_width_opts = { width = line_width }
   if type(line_width) == "string" and line_width == "full" then
     line_width_opts = {}
@@ -1194,10 +1167,10 @@ function make_entry.gen_from_diagnostics(opts)
   if not hidden then
     table.insert(display_items, 2, line_width_opts)
   end
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = "▏",
     items = display_items,
-  }
+  })
 
   local make_display = function(entry)
     local display_path, path_style = utils.transform_path(opts, entry.filename)
@@ -1210,7 +1183,7 @@ function make_entry.gen_from_diagnostics(opts)
       "DiagnosticSign" .. entry.type,
     }
 
-    return displayer {
+    return displayer({
       line_info,
       entry.text,
       {
@@ -1219,7 +1192,7 @@ function make_entry.gen_from_diagnostics(opts)
           return path_style
         end,
       },
-    }
+    })
   end
 
   local errlist_type_map = {
@@ -1245,7 +1218,7 @@ function make_entry.gen_from_diagnostics(opts)
 end
 
 function make_entry.gen_from_autocommands(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = "▏",
     items = {
       { width = 14 },
@@ -1253,19 +1226,19 @@ function make_entry.gen_from_autocommands(opts)
       { width = 16 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
-    return displayer {
+    return displayer({
       { entry.value.event, "vimAutoEvent" },
       { entry.value.group_name, "vimAugroup" },
       { entry.value.pattern, "vimAutoCmdSfxList" },
       entry.value.command,
-    }
+    })
   end
 
   return function(entry)
-    local group_name = utils.if_nil(entry.group_name, "<anonymous>")
+    local group_name = vim.nonnil(entry.group_name, "<anonymous>")
     local command = entry.command
     if entry.desc and (entry.callback or vim.startswith(command, "<lua: ")) then
       command = entry.desc
@@ -1289,7 +1262,7 @@ function make_entry.gen_from_autocommands(opts)
 end
 
 function make_entry.gen_from_commands(opts)
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = "▏",
     items = {
       { width = 0.2 },
@@ -1298,7 +1271,7 @@ function make_entry.gen_from_commands(opts)
       { width = 11 },
       { remaining = true },
     },
-  }
+  })
 
   local make_display = function(entry)
     local attrs = ""
@@ -1311,19 +1284,22 @@ function make_entry.gen_from_commands(opts)
     if entry.register then
       attrs = attrs .. '"'
     end
-    return displayer {
+    return displayer({
       { entry.name, "TelescopeResultsIdentifier" },
       attrs,
       entry.nargs,
-      entry.complete or "",
+      -- a Lua function for commands defined with a Lua `complete` callback (`:command` shows "<Lua function>")
+      type(entry.complete) == "function" and "lua" or entry.complete or "",
       entry.definition:gsub("\n", " "),
-    }
+    })
   end
 
   return function(entry)
     return make_entry.set_default_entry_mt({
       name = entry.name,
       bang = entry.bang,
+      bar = entry.bar,
+      register = entry.register,
       nargs = entry.nargs,
       complete = entry.complete,
       definition = entry.definition,
@@ -1349,14 +1325,14 @@ function make_entry.gen_from_git_status(opts)
   opts = opts or {}
 
   local col_width = ((opts.git_icons and opts.git_icons.added) and opts.git_icons.added:len() + 2) or 2
-  local displayer = entry_display.create {
+  local displayer = entry_display.create({
     separator = "",
     items = {
       { width = col_width },
       { width = col_width },
       { remaining = true },
     },
-  }
+  })
 
   local icons = vim.tbl_extend("keep", opts.git_icons or {}, git_icon_defaults)
 
@@ -1379,7 +1355,7 @@ function make_entry.gen_from_git_status(opts)
     local display_path, path_style = utils.transform_path(opts, entry.path)
 
     local empty_space = " "
-    return displayer {
+    return displayer({
       { status_x.icon or empty_space, status_x.hl },
       { status_y.icon or empty_space, status_y.hl },
       {
@@ -1388,7 +1364,7 @@ function make_entry.gen_from_git_status(opts)
           return path_style
         end,
       },
-    }
+    })
   end
 
   return function(entry)
@@ -1396,7 +1372,7 @@ function make_entry.gen_from_git_status(opts)
       return nil
     end
 
-    local mod, file = entry:match "^(..) (.+)$"
+    local mod, file = entry:match("^(..) (.+)$")
     -- Ignore entries that are the PATH in XY ORIG_PATH PATH
     -- (renamed or copied files)
     if not mod then
@@ -1408,7 +1384,7 @@ function make_entry.gen_from_git_status(opts)
       status = mod,
       ordinal = entry,
       display = make_display,
-      path = Path:new({ opts.cwd, file }):absolute(),
+      path = fs.abspath(fs.joinpath(opts.cwd, file)),
     }, opts)
   end
 end

@@ -3,7 +3,7 @@
 ---
 --- Generally used from within other |telescope.actions|
 
-local action_state = require "telescope.actions.state"
+local action_state = require("telescope.actions.state")
 
 local utils = {}
 
@@ -28,7 +28,7 @@ local utils = {}
 ---   return results
 --- end
 --- ```
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 ---@param f function: Function to map onto entries of picker that takes (entry, index, row) as viable arguments
 function utils.map_entries(prompt_bufnr, f)
   vim.validate("f", f, "function")
@@ -43,10 +43,10 @@ function utils.map_entries(prompt_bufnr, f)
   end
 end
 
---- Apply `f` to the multi selections of the current picker and return a table of mapped selections.
+--- Apply `f` to the multi selections of the current picker.
 --- - Notes:
 ---   - Mapped selections may include results not visible in the results pop up.
----   - Selected entries are returned in order of their selection.
+---   - Selected entries are passed in order of their selection.
 --- - Warning: `map_selections` has no return value.
 ---   - The below example showcases how to collect results
 ---
@@ -58,13 +58,13 @@ end
 ---   local prompt_bufnr = vim.api.nvim_get_current_buf()
 ---   local current_picker = action_state.get_current_picker(prompt_bufnr)
 ---   local results = {}
----   action_utils.map_selections(prompt_bufnr, function(entry, index)
----     results[index] = entry.value
+---   action_utils.map_selections(prompt_bufnr, function(entry)
+---     table.insert(results, entry.value)
 ---   end)
 ---   return results
 --- end
 --- ```
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 ---@param f function: Function to map onto selection of picker that takes (selection) as a viable argument
 function utils.map_selections(prompt_bufnr, f)
   vim.validate("f", f, "function")
@@ -75,11 +75,12 @@ function utils.map_selections(prompt_bufnr, f)
   end
 end
 
---- Utility to collect mappings of prompt buffer in array of `{mode, keybind, name}`.
----@param prompt_bufnr number: The prompt bufnr
+--- Utility to collect mappings of prompt buffer in array of `{mode, keybind, desc}`.
+---@param prompt_bufnr integer: The prompt bufnr
+---@return { mode: string, keybind: string, desc: string }[]
 function utils.get_registered_mappings(prompt_bufnr)
   local ret = {}
-  for _, mode in ipairs { "n", "i" } do
+  for _, mode in ipairs({ "n", "i" }) do
     for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(prompt_bufnr, mode)) do
       -- ensure only telescope mappings
       if mapping.desc then
@@ -87,7 +88,7 @@ function utils.get_registered_mappings(prompt_bufnr)
           table.insert(ret, { mode = mode, keybind = mapping.lhs, desc = mapping.desc:sub(11) })
         elseif mapping.desc:sub(1, 11) == "telescopej|" then
           local fname = utils._get_anon_function_name(vim.json.decode(mapping.desc:sub(12)))
-          fname = fname:lower() == mapping.lhs:lower() and "<anonymous>" or fname
+          fname = fname:lower() == (mapping.lhs or ""):lower() and "<anonymous>" or fname
           table.insert(ret, {
             mode = mode,
             keybind = mapping.lhs,
@@ -102,23 +103,23 @@ end
 
 -- Best effort to infer function names for actions.which_key
 function utils._get_anon_function_name(info)
-  local Path = require "plenary.path"
   local fname
   -- if fn defined in string (ie loadstring) source is string
   -- if fn defined in file, source is file name prefixed with a `@´
-  local path = Path:new((info.source:gsub("@", "")))
-  if not path:exists() then
+  local path = info.source:gsub("@", "")
+  if not vim.uv.fs_stat(path) then
     return "<anonymous>"
   end
-  for i, line in ipairs(path:readlines()) do
+  local tutils = require("telescope.utils")
+  for i, line in ipairs(tutils.split_lines(tutils.read_file(path))) do
     if i == info.linedefined then
       fname = line
       break
     end
   end
 
-  -- test if assignment or named function, otherwise anon
-  if (fname:match "=" == nil) and (fname:match "function %S+%(" == nil) then
+  -- test if assignment or named function, otherwise anon (or the file changed since it was loaded)
+  if not fname or ((fname:match("=") == nil) and (fname:match("function %S+%(") == nil)) then
     return "<anonymous>"
   else
     local patterns = {

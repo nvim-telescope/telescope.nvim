@@ -1,10 +1,12 @@
+-- docgen needs `@param` on assignments that aren't function definitions
+---@diagnostic disable: annotation-usage-error, undefined-doc-param
+
 ---@brief
 --- The layout actions are actions to be used to change the layout of a picker.
 
-local action_state = require "telescope.actions.state"
-local state = require "telescope.state"
-local layout_strats = require "telescope.pickers.layout_strategies"
-local utils = require "telescope.utils"
+local action_state = require("telescope.actions.state")
+local state = require("telescope.state")
+local layout_strats = require("telescope.pickers.layout_strategies")
 
 local transform_mod = require("telescope.actions.mt").transform_mod
 
@@ -17,7 +19,7 @@ local action_layout = setmetatable({}, {
 --- Toggle preview window.
 ---@note preview window can be toggled even if preview is set to false.
 ---@note this action is not mapped by default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 action_layout.toggle_preview = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
   local status = state.get_status(picker.prompt_bufnr)
@@ -35,23 +37,11 @@ action_layout.toggle_preview = function(prompt_bufnr)
   picker:full_layout_update()
 end
 
--- TODO IMPLEMENT (mentored project available, contact @l-kershaw)
-action_layout.toggle_padding = function(prompt_bufnr)
-  local picker = action_state.get_current_picker(prompt_bufnr)
-  -- if padding ~= 0
-  --    1. Save `height` and `width` of picker
-  --    2. Set both to `{padding = 0}`
-  -- else
-  --    1. Lookup previous `height` and `width` of picker
-  --    2. Set both to previous values
-  picker:full_layout_update()
-end
-
 --- Toggles the `prompt_position` option between "top" and "bottom".
 --- Checks if `prompt_position` is an option for the current layout.
 ---
 ---@note this action is not mapped by default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 action_layout.toggle_prompt_position = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
   picker.layout_config = picker.layout_config or {}
@@ -60,7 +50,7 @@ action_layout.toggle_prompt_position = function(prompt_bufnr)
   if picker.layout_strategy == "flex" then
     picker.layout_config.flex.horizontal = picker.layout_config.flex.horizontal or {}
     picker.layout_config.flex.vertical = picker.layout_config.flex.vertical or {}
-    local old_pos = utils.if_nil(
+    local old_pos = vim.nonnil(
       picker.layout_config.flex[picker.__flex_strategy].prompt_position,
       picker.layout_config[picker.__flex_strategy].prompt_position
     )
@@ -84,7 +74,7 @@ end
 --- Checks if `mirror` is an option for the current layout.
 ---
 ---@note this action is not mapped by default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 action_layout.toggle_mirror = function(prompt_bufnr)
   local picker = action_state.get_current_picker(prompt_bufnr)
   -- flex layout is weird and needs handling separately
@@ -112,7 +102,8 @@ local get_cycle_layout = function(dir)
     if picker.__layout_index then
       picker.__layout_index = ((picker.__layout_index + dir - 1) % #picker.__cycle_layout_list) + 1
     else
-      picker.__layout_index = 1
+      -- the initial layout need not be in the list: start at its first (next) or last (prev) entry
+      picker.__layout_index = dir > 0 and 1 or #picker.__cycle_layout_list
     end
     local new_layout = picker.__cycle_layout_list[picker.__layout_index]
     if type(new_layout) == "string" then
@@ -122,8 +113,11 @@ local get_cycle_layout = function(dir)
     elseif type(new_layout) == "table" then
       picker.layout_strategy = new_layout.layout_strategy
       picker.layout_config = new_layout.layout_config or {}
-      picker.previewer = (new_layout.previewer == nil and picker.all_previewers[picker.current_previewer_index])
-        or new_layout.previewer
+      picker.previewer = (
+        new_layout.previewer == nil
+        and picker.all_previewers
+        and picker.all_previewers[picker.current_previewer_index]
+      ) or new_layout.previewer
     else
       error("Not a valid layout setup: " .. vim.inspect(new_layout) .. "\nShould be a string or a table")
     end
@@ -135,13 +129,13 @@ end
 --- Cycles to the next layout in `cycle_layout_list`.
 ---
 ---@note this action is not mapped by default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 action_layout.cycle_layout_next = get_cycle_layout(1)
 
 --- Cycles to the previous layout in `cycle_layout_list`.
 ---
 ---@note this action is not mapped by default.
----@param prompt_bufnr number: The prompt bufnr
+---@param prompt_bufnr integer: The prompt bufnr
 action_layout.cycle_layout_prev = get_cycle_layout(-1)
 
 action_layout = transform_mod(action_layout)

@@ -3,19 +3,29 @@
 
 local api = vim.api
 
-local Path = require "plenary.path"
-local Job = require "plenary.job"
+local log = require("telescope.log")
 
-local log = require "telescope.log"
-
-local truncate = require("plenary.strings").truncate
 local get_status = require("telescope.state").get_status
 
 local utils = {}
 
-utils.iswin = vim.uv.os_uname().sysname == "Windows_NT"
+utils.iswin = vim.fn.has("win32") == 1
+-- Paths are normalized to forward slashes where they enter telescope (see `utils.normalize_sep`), so
+-- this is "/" on every platform. Kept for extensions.
+utils.pathsep = "/"
 
-utils.if_nil = vim.nonnil or vim.F.if_nil -- TODO: remove with nvim 0.12 drop
+-- Convert backslashes to forward slashes and capitalize the drive letter on Windows, like
+-- `vim.fs.normalize()` but cheap enough for every entry (`win` overrides the platform check, for
+-- tests). On other platforms, backslashes are valid in file names and are kept.
+utils.normalize_sep = function(path, win)
+  if win == nil then
+    win = utils.iswin
+  end
+  if not win then
+    return path
+  end
+  return (path:gsub("\\", "/"):gsub("^%a:", string.upper))
+end
 
 ---@param t table
 ---@return table
@@ -23,20 +33,66 @@ utils.flatten = function(t)
   return vim.iter(t):flatten():totable()
 end
 
---- Hybrid of `vim.fn.expand()` and custom `vim.fs.normalize()`
+local truncate = function(str, len, dots, direction)
+  if vim.fn.strdisplaywidth(str) <= len then
+    return str
+  end
+  local start = direction > 0 and 0 or str:len()
+  local current = 0
+  local result = ""
+  local len_of_dots = vim.fn.strdisplaywidth(dots)
+  local concat = function(a, b, dir)
+    if dir > 0 then
+      return a .. b
+    else
+      return b .. a
+    end
+  end
+  while true do
+    local part = vim.fn.strcharpart(str, start, 1)
+    current = current + vim.fn.strdisplaywidth(part)
+    if (current + len_of_dots) > len then
+      result = concat(result, dots, direction)
+      break
+    end
+    result = concat(result, part, direction)
+    start = start + direction
+  end
+  return result
+end
+
+-- Truncate `str` to display width `len`, marking the cut with `dots` (default "…").
+-- `direction`: 1 cuts at the end (default), -1 at the start, 0 in the middle.
+-- (Re-exported as the public `entry_display.truncate`.)
+utils.truncate = function(str, len, dots, direction)
+  dots = dots or "…"
+  direction = direction or 1
+  if direction ~= 0 then
+    return truncate(str, len, dots, direction)
+  else
+    if vim.fn.strdisplaywidth(str) <= len then
+      return str
+    end
+    local len1 = math.floor((len + vim.fn.strdisplaywidth(dots)) / 2)
+    local s1 = truncate(str, len1, dots, 1)
+    local len2 = len - vim.fn.strdisplaywidth(s1) + vim.fn.strdisplaywidth(dots)
+    local s2 = truncate(str, len2, dots, -1)
+    return s1 .. s2:sub(dots:len() + 1)
+  end
+end
+
+--- Hybrid of `vim.fn.expand()` and `vim.fs.normalize()`
 ---
 --- Paths starting with '%', '#' or '<' are expanded with `vim.fn.expand()`.
 --- Otherwise avoids using `vim.fn.expand()` due to its overly aggressive
 --- expansion behavior which can sometimes lead to errors or the creation of
 --- non-existent paths when dealing with valid absolute paths.
 ---
---- Other paths will have '~' and environment variables expanded.
---- Unlike `vim.fs.normalize()`, backslashes are preserved. This has better
---- compatibility with `plenary.path` and also avoids mangling valid Unix paths
---- with literal backslashes.
----
---- Trailing slashes are trimmed. With the exception of root paths.
---- eg. `/` on Unix or `C:\` on Windows
+--- The result is normalized with `vim.fs.normalize()`: '~' and environment
+--- variables are expanded, `.` and `..` are resolved, redundant and trailing
+--- slashes are removed (except for root paths, e.g. `/` or `C:/`), and on
+--- Windows backslashes are converted to forward slashes. URIs are returned
+--- unchanged.
 ---
 ---@param path string
 ---@return string
@@ -47,35 +103,17 @@ utils.path_expand = function(path)
     return path
   end
 
-  if path:match "^[%%#<]" then
+  if path:match("^[%%#<]") then
     path = vim.fn.expand(path)
   end
 
-  if path:sub(1, 1) == "~" then
-    local home = vim.uv.os_homedir() or "~"
-    if home:sub(-1) == "\\" or home:sub(-1) == "/" then
-      home = home:sub(1, -2)
-    end
-    path = home .. path:sub(2)
-  end
-
-  path = path:gsub("%$([%w_]+)", vim.uv.os_getenv)
-  path = path:gsub("/+", "/")
-  if utils.iswin then
-    path = path:gsub("\\+", "\\")
-    if path:match "^%w:\\$" then
-      return path
-    else
-      return (path:gsub("(.)\\$", "%1"))
-    end
-  end
-  return (path:gsub("(.)/$", "%1"))
+  return vim.fs.normalize(path, { win = utils.iswin })
 end
 
-utils.get_separator = function()
-  return Path.path.sep
-end
-
+---@nodoc
+---@param i integer
+---@param n integer
+---@return integer
 utils.cycle = function(i, n)
   return i % n == 0 and n or i % n
 end
@@ -99,7 +137,6 @@ end
 utils.filter_symbols = function(results, opts, post_filter)
   local has_ignore = opts.ignore_symbols ~= nil
   local has_symbols = opts.symbols ~= nil
-  local filtered_symbols
 
   if has_symbols and has_ignore then
     utils.notify("filter_symbols", {
@@ -109,39 +146,25 @@ utils.filter_symbols = function(results, opts, post_filter)
     return {}
   elseif not (has_ignore or has_symbols) then
     return results
-  elseif has_ignore then
-    if type(opts.ignore_symbols) == "string" then
-      opts.ignore_symbols = { opts.ignore_symbols }
-    end
-    if type(opts.ignore_symbols) ~= "table" then
-      utils.notify("filter_symbols", {
-        msg = "Please pass ignore_symbols as either a string or a list of strings",
-        level = "ERROR",
-      })
-      return {}
-    end
-
-    opts.ignore_symbols = vim.tbl_map(string.lower, opts.ignore_symbols)
-    filtered_symbols = vim.tbl_filter(function(item)
-      return not vim.tbl_contains(opts.ignore_symbols, string.lower(item.kind))
-    end, results)
-  elseif has_symbols then
-    if type(opts.symbols) == "string" then
-      opts.symbols = { opts.symbols }
-    end
-    if type(opts.symbols) ~= "table" then
-      utils.notify("filter_symbols", {
-        msg = "Please pass filtering symbols as either a string or a list of strings",
-        level = "ERROR",
-      })
-      return {}
-    end
-
-    opts.symbols = vim.tbl_map(string.lower, opts.symbols)
-    filtered_symbols = vim.tbl_filter(function(item)
-      return vim.tbl_contains(opts.symbols, string.lower(item.kind))
-    end, results)
   end
+
+  local key = has_ignore and "ignore_symbols" or "symbols"
+  if type(opts[key]) == "string" then
+    opts[key] = { opts[key] }
+  end
+  if type(opts[key]) ~= "table" then
+    utils.notify("filter_symbols", {
+      msg = has_ignore and "Please pass ignore_symbols as either a string or a list of strings"
+        or "Please pass filtering symbols as either a string or a list of strings",
+      level = "ERROR",
+    })
+    return {}
+  end
+
+  opts[key] = vim.tbl_map(string.lower, opts[key])
+  local filtered_symbols = vim.tbl_filter(function(item)
+    return vim.tbl_contains(opts[key], string.lower(item.kind)) ~= has_ignore
+  end, results)
 
   if type(post_filter) == "function" then
     filtered_symbols = post_filter(filtered_symbols)
@@ -151,25 +174,20 @@ utils.filter_symbols = function(results, opts, post_filter)
     return filtered_symbols
   end
 
-  -- print message that filtered_symbols is now empty
-  if has_symbols then
-    local symbols = table.concat(opts.symbols, ", ")
-    utils.notify("filter_symbols", {
-      msg = string.format("%s symbol(s) were not part of the query results", symbols),
-      level = "WARN",
-    })
-  elseif has_ignore then
-    local symbols = table.concat(opts.ignore_symbols, ", ")
-    utils.notify("filter_symbols", {
-      msg = string.format("%s ignore_symbol(s) have removed everything from the query result", symbols),
-      level = "WARN",
-    })
-  end
+  utils.notify("filter_symbols", {
+    msg = string.format(
+      has_ignore and "%s ignore_symbol(s) have removed everything from the query result"
+        or "%s symbol(s) were not part of the query results",
+      table.concat(opts[key], ", ")
+    ),
+    level = "WARN",
+  })
   return {}
 end
 
 local path_filename_first = function(path, reverse_directories)
-  local dirs = vim.split(path, utils.get_separator())
+  local pathsep = "/"
+  local dirs = vim.split(path, pathsep)
   local filename
 
   if reverse_directories then
@@ -179,7 +197,7 @@ local path_filename_first = function(path, reverse_directories)
     filename = table.remove(dirs, #dirs)
   end
 
-  local tail = table.concat(dirs, utils.get_separator())
+  local tail = table.concat(dirs, pathsep)
   -- Trim prevents a top-level filename to have a trailing white space
   local transformed_path = vim.trim(filename .. " " .. tail)
   local path_style = { { { #filename, #transformed_path }, "TelescopeResultsComment" } }
@@ -200,28 +218,79 @@ local path_truncate = function(path, truncate_len, opts)
   if opts.__prefix == nil then
     opts.__prefix = 0
   end
-  return truncate(path, opts.__length - opts.__prefix, nil, -1)
+  return utils.truncate(path, opts.__length - opts.__prefix, nil, -1)
 end
 
-local path_shorten = function(path, length, exclude)
-  if exclude ~= nil then
-    return Path:new(path):shorten(length, exclude)
-  else
-    return Path:new(path):shorten(length)
+local path_shorten = function(filename, len, exclude)
+  len = len or 1
+  exclude = exclude or { -1 }
+
+  -- keep empty parts (leading `/`, `//`, trailing `/`) so they are joined back unchanged
+  local parts = vim.split(filename, "/")
+  local count = 0
+  for _, part in ipairs(parts) do
+    if part ~= "" then
+      count = count + 1
+    end
   end
+
+  local exc = {}
+  for _, v in pairs(exclude) do
+    exc[v < 0 and v + count + 1 or v] = true
+  end
+
+  local i = 0
+  for k, part in ipairs(parts) do
+    if part ~= "" then
+      i = i + 1
+      if not exc[i] then
+        parts[k] = part:sub(1, len)
+      end
+    end
+  end
+
+  return table.concat(parts, "/")
 end
 
-local path_abs = function(path, opts)
+-- Pure Lua (safe in fast events): absolute Unix paths, Windows drive and UNC paths
+utils.is_absolute = function(path)
+  if path:sub(1, 1) == "/" then
+    return true
+  end
+  return utils.iswin and (path:match("^%a:[/\\]") ~= nil or path:sub(1, 2) == "\\\\") or false
+end
+
+-- Make an absolute `path` relative to `cwd` (default: current working directory).
+-- URIs, relative paths, and paths outside of `cwd` are returned unchanged.
+utils.make_relative = function(path, cwd)
+  path = utils.normalize_sep(path)
+  if utils.is_uri(path) or not utils.is_absolute(path) then
+    return path
+  end
+  return vim.fs.relpath(cwd or vim.uv.cwd(), path) or path
+end
+
+-- Display form of a file name (as plenary's `Path:normalize(cwd)`): relative to `cwd` if inside,
+-- `~/...` if inside the home directory, otherwise (and for URIs) unchanged.
+utils.display_path = function(path, cwd)
+  path = utils.normalize_sep(path)
+  local name = utils.make_relative(path, cwd)
+  local home = utils.normalize_sep(vim.uv.os_homedir()) .. "/"
+  if name == path and vim.startswith(name, home) then
+    name = "~/" .. name:sub(#home + 1)
+  end
+  return name
+end
+
+local path_rel = function(path, opts)
   local cwd
   if opts.cwd then
     cwd = opts.cwd
     if not vim.in_fast_event() then
       cwd = utils.path_expand(opts.cwd)
     end
-  else
-    cwd = vim.uv.cwd()
   end
-  return Path:new(path):make_relative(cwd)
+  return utils.make_relative(path, cwd)
 end
 
 -- IMPORTANT: This function should have been a local function as it's only used
@@ -229,15 +298,16 @@ end
 -- local we would potential break consumers of this method.
 utils.path_smart = (function()
   local paths = {}
-  local os_sep = utils.get_separator()
+  local pathsep = "/"
   return function(filepath)
+    filepath = utils.normalize_sep(filepath)
     local final = filepath
     if #paths ~= 0 then
-      local dirs = vim.split(filepath, os_sep)
+      local dirs = vim.split(filepath, pathsep)
       local max = 1
       for _, p in pairs(paths) do
         if #p > 0 and p ~= filepath then
-          local _dirs = vim.split(p, os_sep)
+          local _dirs = vim.split(p, pathsep)
           for i = 1, math.min(#dirs, #_dirs) do
             if (dirs[i] ~= _dirs[i]) and i > max then
               max = i
@@ -253,7 +323,7 @@ utils.path_smart = (function()
         final = ""
         for k, v in pairs(dirs) do
           if k >= max - 1 then
-            final = final .. (#final > 0 and os_sep or "") .. v
+            final = final .. (#final > 0 and pathsep or "") .. v
           end
         end
       end
@@ -263,72 +333,39 @@ utils.path_smart = (function()
       table.insert(paths, filepath)
     end
     if final and final ~= filepath then
-      return ".." .. os_sep .. final
+      return ".." .. pathsep .. final
     else
       return filepath
     end
   end
 end)()
 
-utils.path_tail = (function()
-  local os_sep = utils.get_separator()
-
-  if os_sep == "/" then
-    return function(path)
-      for i = #path, 1, -1 do
-        if path:sub(i, i) == os_sep then
-          return path:sub(i + 1, -1)
-        end
-      end
-      return path
-    end
-  else
-    return function(path)
-      for i = #path, 1, -1 do
-        local c = path:sub(i, i)
-        if c == os_sep or c == "/" then
-          return path:sub(i + 1, -1)
-        end
-      end
-      return path
+--- Returns the last component of `path` (the part after the last `/`; also `\` on Windows).
+---@param path string
+---@return string
+utils.path_tail = function(path)
+  for i = #path, 1, -1 do
+    local c = path:byte(i)
+    if c == 47 or (c == 92 and utils.iswin) then -- `/` or `\`
+      return path:sub(i + 1, -1)
     end
   end
-end)()
+  return path
+end
 
 utils.is_path_hidden = function(opts, path_display)
-  path_display = path_display or utils.if_nil(opts.path_display, require("telescope.config").values.path_display)
+  path_display = path_display or vim.nonnil(opts.path_display, require("telescope.config").values.path_display)
 
   return path_display == nil
     or path_display == "hidden"
     or type(path_display) == "table" and (vim.tbl_contains(path_display, "hidden") or path_display.hidden)
 end
 
+-- Whether `filename` is a URI, as in Neovim's `path_with_url()`: an RFC 3986 scheme followed by `:/`
+-- ("fugitive:///a", "deno:/a", "term://…"), but not a drive letter ("C:/a") and not "mailto:a".
 utils.is_uri = function(filename)
-  local char = string.byte(filename, 1) or 0
-
-  -- is alpha?
-  if char < 65 or (char > 90 and char < 97) or char > 122 then
-    return false
-  end
-
-  for i = 2, #filename do
-    char = string.byte(filename, i)
-    if char == 58 then -- `:`
-      return i < #filename and string.byte(filename, i + 1) ~= 92 -- `\`
-    elseif
-      not (
-        (char >= 48 and char <= 57) -- 0-9
-        or (char >= 65 and char <= 90) -- A-Z
-        or (char >= 97 and char <= 122) -- a-z
-        or char == 43 -- `+`
-        or char == 46 -- `.`
-        or char == 45 -- `-`
-      )
-    then
-      return false
-    end
-  end
-  return false
+  local scheme = filename:match("^(%a[%w+.-]*):/")
+  return scheme ~= nil and #scheme > 1 and not scheme:match("[+.-]$")
 end
 
 --- Transform path is a util function that formats a path based on path_display
@@ -349,9 +386,10 @@ utils.transform_path = function(opts, path)
   if utils.is_uri(path) then
     return path, {}
   end
+  path = utils.normalize_sep(path)
 
-  ---@type fun(opts:table, path: string): string, table?
-  local path_display = utils.if_nil(opts.path_display, require("telescope.config").values.path_display)
+  ---@type table<any, any>|fun(opts:table, path: string): string, table?
+  local path_display = vim.nonnil(opts.path_display, require("telescope.config").values.path_display)
 
   local transformed_path = path
   local path_style = {}
@@ -367,7 +405,7 @@ utils.transform_path = function(opts, path)
     end
 
     if not vim.tbl_contains(path_display, "absolute") and not path_display.absolute then
-      transformed_path = path_abs(transformed_path, opts)
+      transformed_path = path_rel(transformed_path, opts)
     end
 
     if vim.tbl_contains(path_display, "smart") or path_display.smart then
@@ -378,8 +416,8 @@ utils.transform_path = function(opts, path)
       local length
       local exclude = nil
 
-      if type(path_display["shorten"]) == "table" then
-        local shorten = path_display["shorten"]
+      local shorten = path_display["shorten"]
+      if type(shorten) == "table" then
         length = shorten.len
         exclude = shorten.exclude
       else
@@ -396,9 +434,8 @@ utils.transform_path = function(opts, path)
     if vim.tbl_contains(path_display, "filename_first") or path_display["filename_first"] ~= nil then
       local reverse_directories = false
 
-      if type(path_display["filename_first"]) == "table" then
-        local filename_first_opts = path_display["filename_first"]
-
+      local filename_first_opts = path_display["filename_first"]
+      if type(filename_first_opts) == "table" then
         if filename_first_opts.reverse_directories == nil or filename_first_opts.reverse_directories == false then
           reverse_directories = false
         else
@@ -411,33 +448,28 @@ utils.transform_path = function(opts, path)
 
     return transformed_path, path_style
   else
-    log.warn("`path_display` must be either a function or a table.", "See `:help telescope.defaults.path_display.")
+    utils.notify("transform_path", {
+      msg = "`path_display` must be either a function or a table. See `:help telescope.defaults.path_display`.",
+      level = "WARN",
+      once = true,
+    })
     return transformed_path, path_style
   end
 end
 
--- local x = utils.make_default_callable(function(opts)
---   return function()
---     print(opts.example, opts.another)
---   end
--- end, { example = 7, another = 5 })
-
--- x()
--- x.new { example = 3 }()
+-- A table `x` with `x.new(opts)` (and `x(opts)`) that calls `f` with `opts` merged over
+-- `default_opts`.
 function utils.make_default_callable(f, default_opts)
   default_opts = default_opts or {}
 
   return setmetatable({
     new = function(opts)
-      opts = vim.tbl_extend("keep", opts, default_opts)
+      opts = vim.tbl_extend("keep", opts or {}, default_opts)
       return f(opts)
     end,
   }, {
-    __call = function()
-      local ok, err = pcall(f(default_opts))
-      if not ok then
-        error(debug.traceback(err))
-      end
+    __call = function(self, opts)
+      return self.new(opts)
     end,
   })
 end
@@ -450,22 +482,8 @@ function utils.job_is_running(job_id)
 end
 
 function utils.buf_delete(bufnr)
-  if bufnr == nil then
-    return
-  end
-
-  -- Suppress the buffer deleted message for those with &report<2
-  local start_report = vim.o.report
-  if start_report < 2 then
-    vim.o.report = 2
-  end
-
-  if api.nvim_buf_is_valid(bufnr) and api.nvim_buf_is_loaded(bufnr) then
+  if bufnr and api.nvim_buf_is_valid(bufnr) and api.nvim_buf_is_loaded(bufnr) then
     api.nvim_buf_delete(bufnr, { force = true })
-  end
-
-  if start_report < 2 then
-    vim.o.report = start_report
   end
 end
 
@@ -505,7 +523,7 @@ function utils.max_split(s, pattern, maxsplit)
         table.insert(t, val)
       end
 
-      curpos = final + 1
+      curpos = final --[[@as integer]] + 1
     else
       table.insert(t, string.sub(s, curpos))
       break
@@ -520,22 +538,21 @@ function utils.max_split(s, pattern, maxsplit)
   return t
 end
 
--- IMPORTANT: This function should have been a local function as it's only used
--- in this file, but the code was already exported a long time ago. By making it
--- local we would potential break consumers of this method.
-function utils.data_directory()
-  local sourced_file = require("plenary.debug_utils").sourced_filepath()
-  local base_directory = vim.fn.fnamemodify(sourced_file, ":h:h:h")
-
-  return Path:new({ base_directory, "data" }):absolute() .. Path.path.sep
-end
-
 function utils.buffer_dir()
-  return vim.fn.expand "%:p:h"
+  return vim.fn.expand("%:p:h")
 end
 
 function utils.display_termcodes(str)
   return str:gsub(string.char(9), "<TAB>"):gsub("", "<C-F>"):gsub(" ", "<Space>")
+end
+
+-- Split command output into lines (without `\r`), without a trailing empty line; `{}` for no output.
+utils.output_lines = function(s)
+  s = (s or ""):gsub("\r", "")
+  if s == "" then
+    return {}
+  end
+  return vim.split((s:gsub("\n$", "")), "\n", { plain = true })
 end
 
 function utils.get_os_command_output(cmd, cwd)
@@ -546,24 +563,19 @@ function utils.get_os_command_output(cmd, cwd)
     })
     return {}
   end
-  local command = table.remove(cmd, 1)
-  local stderr = {}
-  local stdout, ret = Job:new({
-    command = command,
-    args = cmd,
-    cwd = cwd,
-    on_stderr = function(_, data)
-      table.insert(stderr, data)
-    end,
-  }):sync()
-  return stdout, ret, stderr
+  -- on timeout (5 s), the process is stopped and the exit code is 124
+  local result = vim.system(cmd, { cwd = cwd }):wait(5000)
+  return utils.output_lines(result.stdout), result.code, utils.output_lines(result.stderr)
 end
 
 function utils.win_set_buf_noautocmd(win, buf)
   local save_ei = vim.o.eventignore
   vim.o.eventignore = "all"
-  api.nvim_win_set_buf(win, buf)
+  local ok, err = pcall(api.nvim_win_set_buf, win, buf)
   vim.o.eventignore = save_ei
+  if not ok then
+    error(err, 0)
+  end
 end
 
 local load_once = function(f)
@@ -577,10 +589,8 @@ local load_once = function(f)
   end
 end
 
--- IMPORTANT: This function should have been a local function as it's only used
--- in this file, but the code was already exported a long time ago. By making it
--- local we would potential break consumers of this method.
-utils.file_extension = function(filename)
+-- the extension for devicons, including a two-part one like `test.js`
+local function file_extension(filename)
   local parts = vim.split(filename, "%.")
   -- this check enables us to get multi-part extensions, like *.test.js for example
   if #parts > 2 then
@@ -590,40 +600,14 @@ utils.file_extension = function(filename)
   end
 end
 
-utils.transform_devicons = load_once(function()
-  local has_devicons, devicons = pcall(require, "nvim-web-devicons")
-
-  if has_devicons then
-    if not devicons.has_loaded() then
-      devicons.setup()
-    end
-
-    return function(filename, display, disable_devicons)
-      local conf = require("telescope.config").values
-      if disable_devicons or not filename then
-        return display
-      end
-
-      local basename = utils.path_tail(filename)
-      local icon, icon_highlight = devicons.get_icon(basename, utils.file_extension(basename), { default = false })
-      if not icon then
-        icon, icon_highlight = devicons.get_icon(basename, nil, { default = true })
-        icon = icon or " "
-      end
-      local icon_display = icon .. " " .. (display or "")
-
-      if conf.color_devicons then
-        return icon_display, icon_highlight, icon
-      else
-        return icon_display, nil, icon
-      end
-    end
-  else
-    return function(_, display, _)
-      return display
-    end
+utils.transform_devicons = function(filename, display, disable_devicons)
+  local icon, icon_highlight = utils.get_devicons(filename, disable_devicons)
+  if icon == "" then -- no devicons, disabled, or no file name
+    return display
   end
-end)
+  icon = icon or " "
+  return icon .. " " .. (display or ""), icon_highlight, icon
+end
 
 utils.get_devicons = load_once(function()
   local has_devicons, devicons = pcall(require, "nvim-web-devicons")
@@ -640,7 +624,7 @@ utils.get_devicons = load_once(function()
       end
 
       local basename = utils.path_tail(filename)
-      local icon, icon_highlight = devicons.get_icon(basename, utils.file_extension(basename), { default = false })
+      local icon, icon_highlight = devicons.get_icon(basename, file_extension(basename), { default = false })
       if not icon then
         icon, icon_highlight = devicons.get_icon(basename, nil, { default = true })
       end
@@ -658,10 +642,10 @@ utils.get_devicons = load_once(function()
 end)
 
 --- Telescope Wrapper around vim.notify
----@param funname string: name of the function that will be
+---@param funname string: name of the function, shown as the message prefix `[telescope.<funname>]`
 ---@param opts table: opts.level string, opts.msg string, opts.once bool
 utils.notify = function(funname, opts)
-  opts.once = utils.if_nil(opts.once, false)
+  opts.once = vim.nonnil(opts.once, false)
   local level = vim.log.levels[opts.level]
   if not level then
     error("Invalid error level", 2)
@@ -679,10 +663,30 @@ utils.__warn_no_selection = function(name)
   })
 end
 
---- Generate git command optionally with git env variables
----@param args string[]
----@param opts? table
----@return string[]
+-- Run `command` (e.g. "edit", "tab drop", "leftabove vnew") on `filename`, without expanding special
+-- characters (`%`, `#`, `$VAR`, `~`, wildcards): `fnameescape()` does not escape all of them on
+-- Windows. `:drop` takes a file list and expands it regardless, so it still needs `fnameescape()`.
+utils.edit_file = function(command, filename)
+  local cmd = api.nvim_parse_cmd(command, {})
+  if cmd.cmd == "drop" then
+    vim.cmd(string.format("%s %s", command, vim.fn.fnameescape(filename)))
+    return
+  end
+  cmd.args = filename ~= "" and { filename } or {}
+  cmd.magic = { file = false, bar = false }
+  api.nvim_cmd(cmd, {})
+end
+
+-- The absolute path of the file of the Lua module `name`, found like `require` does: on 'runtimepath',
+-- then on `package.path`.
+utils.__module_path = function(name)
+  local base = "lua/" .. name:gsub("%.", "/")
+  local path = api.nvim_get_runtime_file(base .. ".lua", false)[1]
+    or api.nvim_get_runtime_file(base .. "/init.lua", false)[1]
+    or package.searchpath(name, package.path)
+  return path and vim.fs.abspath(path)
+end
+
 utils.__git_command = function(args, opts)
   opts = opts or {}
 
@@ -712,36 +716,20 @@ end
 ---@return integer? lnum
 ---@return integer? col
 utils.__separate_file_path_location = function(path)
-  local location_numbers = {}
-  for i = #path, 1, -1 do
-    if path:sub(i, i) == ":" then
-      if i == #path then
-        path = path:sub(1, i - 1)
-      else
-        local location_value = tonumber(path:sub(i + 1))
-        if location_value then
-          table.insert(location_numbers, location_value)
-          path = path:sub(1, i - 1)
-
-          if #location_numbers == 2 then
-            -- There couldn't be more than 2 : separated number
-            break
-          end
-        end
-      end
-    end
+  local file, lnum, col = path:match("^(.-):%s*(%d+)%s*:%s*(%d+)%s*:*$")
+  if file then
+    local l, c = tonumber(lnum), tonumber(col)
+    ---@cast l integer
+    ---@cast c integer
+    return file, l, c
   end
-
-  if #location_numbers == 2 then
-    -- because of the reverse the line number will be second
-    return path, location_numbers[2], location_numbers[1]
+  file, lnum = path:match("^(.-):%s*(%d+)%s*:*$")
+  if file then
+    local l = tonumber(lnum)
+    ---@cast l integer
+    return file, l, 0
   end
-
-  if #location_numbers == 1 then
-    return path, location_numbers[1], 0
-  end
-
-  return path, nil, nil
+  return (path:gsub(":+$", "")), nil, nil
 end
 
 local function add_offset(offset, obj)
@@ -770,6 +758,14 @@ end
 
 utils.split_lines = function(s, opts)
   return vim.split(s, "\r?\n", opts)
+end
+
+-- Contents of the file `filename` (errors if it can't be read).
+function utils.read_file(filename)
+  local file = assert(io.open(filename, "r"))
+  local data = file:read("*a")
+  file:close()
+  return data
 end
 
 return utils
