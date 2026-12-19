@@ -1,50 +1,29 @@
+local fn = vim.fn
 local api = vim.api
 
-local action_state = require "telescope.actions.state"
-local action_set = require "telescope.actions.set"
-local actions = require "telescope.actions"
-local finders = require "telescope.finders"
-local make_entry = require "telescope.make_entry"
-local pickers = require "telescope.pickers"
-local previewers = require "telescope.previewers"
-local sorters = require "telescope.sorters"
-local utils = require "telescope.utils"
+local action_state = require("telescope.actions.state")
+local action_set = require("telescope.actions.set")
+local actions = require("telescope.actions")
+local finders = require("telescope.finders")
+local make_entry = require("telescope.make_entry")
+local pickers = require("telescope.pickers")
+local previewers = require("telescope.previewers")
+local sorters = require("telescope.sorters")
+local utils = require("telescope.utils")
 local conf = require("telescope.config").values
-local log = require "telescope.log"
-
-local Path = require "plenary.path"
 
 local flatten = utils.flatten
-local filter = vim.tbl_filter
 
 local files = {}
 
 ---@param s string
 ---@return string
 local escape_chars = function(s)
-  return (
-    s:gsub("[%(|%)|\\|%[|%]|%-|%{%}|%?|%+|%*|%^|%$|%.|%|]", {
-      ["\\"] = "\\\\",
-      ["-"] = "\\-",
-      ["("] = "\\(",
-      [")"] = "\\)",
-      ["["] = "\\[",
-      ["]"] = "\\]",
-      ["{"] = "\\{",
-      ["}"] = "\\}",
-      ["?"] = "\\?",
-      ["+"] = "\\+",
-      ["*"] = "\\*",
-      ["^"] = "\\^",
-      ["$"] = "\\$",
-      ["."] = "\\.",
-      ["|"] = "\\|",
-    })
-  )
+  return (s:gsub("[%(%)\\%[%]%-{}%?%+%*%^%$%.|]", "\\%0"))
 end
 
 local has_rg_program = function(picker_name, program)
-  if vim.fn.executable(program) == 1 then
+  if fn.executable(program) == 1 then
     return true
   end
 
@@ -64,8 +43,8 @@ local get_open_filelist = function(grep_open_files, cwd)
     return nil
   end
 
-  local bufnrs = filter(function(b)
-    if 1 ~= vim.fn.buflisted(b) then
+  local bufnrs = vim.tbl_filter(function(b)
+    if not vim.bo[b].buflisted then
       return false
     end
     return true
@@ -77,9 +56,25 @@ local get_open_filelist = function(grep_open_files, cwd)
   local filelist = {}
   for _, bufnr in ipairs(bufnrs) do
     local file = api.nvim_buf_get_name(bufnr)
-    table.insert(filelist, Path:new(file):make_relative(cwd))
+    table.insert(filelist, utils.make_relative(file, cwd))
   end
   return filelist
+end
+
+-- A copy of `opts.additional_args` (a list or a function returning one): the pickers append to it.
+local get_additional_args = function(opts)
+  local args = opts.additional_args
+  if type(args) == "function" then
+    args = args(opts)
+  end
+  return type(args) == "table" and vim.list_extend({}, args) or {}
+end
+
+local warn_unavailable = function(key, command)
+  utils.notify("builtin.find_files", {
+    msg = ("The `%s` key is not available for the `%s` command."):format(key, command),
+    level = "WARN",
+  })
 end
 
 local opts_contain_invert = function(args)
@@ -132,14 +127,7 @@ files.live_grep = function(opts)
     end
   end
 
-  local additional_args = {}
-  if opts.additional_args ~= nil then
-    if type(opts.additional_args) == "function" then
-      additional_args = opts.additional_args(opts)
-    elseif type(opts.additional_args) == "table" then
-      additional_args = opts.additional_args
-    end
-  end
+  local additional_args = get_additional_args(opts)
 
   if opts.type_filter then
     additional_args[#additional_args + 1] = "--type=" .. opts.type_filter
@@ -161,7 +149,7 @@ files.live_grep = function(opts)
     additional_args[#additional_args + 1] = "--hidden"
   end
 
-  local args = flatten { vimgrep_arguments, additional_args }
+  local args = flatten({ vimgrep_arguments, additional_args })
   opts.__inverted, opts.__matches = opts_contain_invert(args)
 
   local live_grepper = finders.new_job(function(prompt)
@@ -169,7 +157,7 @@ files.live_grep = function(opts)
       return nil
     end
 
-    local search_list = {}
+    local search_list ---@type string[]? `filelist` is nil without listed buffers
 
     if grep_open_files then
       search_list = filelist
@@ -177,7 +165,7 @@ files.live_grep = function(opts)
       search_list = search_dirs
     end
 
-    return flatten { args, "--", prompt, search_list }
+    return flatten({ args, "--", prompt, search_list })
   end, opts.entry_maker or make_entry.gen_from_vimgrep(opts), nil, opts.cwd)
 
   pickers
@@ -187,7 +175,7 @@ files.live_grep = function(opts)
       previewer = conf.grep_previewer(opts),
       -- TODO: It would be cool to use `--json` output for this
       -- and then we could get the highlight positions directly.
-      sorter = sorters.highlighter_only(opts),
+      sorter = sorters.highlighter_only(),
       attach_mappings = function(_, map)
         map("i", "<c-space>", actions.to_fuzzy_refine)
         return true
@@ -199,35 +187,30 @@ end
 
 ---@param opts telescope.builtin.grep_string.opts
 files.grep_string = function(opts)
-  local vimgrep_arguments = utils.if_nil(opts.vimgrep_arguments, conf.vimgrep_arguments)
+  local vimgrep_arguments = vim.nonnil(opts.vimgrep_arguments, conf.vimgrep_arguments) --[[@as string[] ]]
   if not has_rg_program("grep_string", vimgrep_arguments[1]) then
     return
   end
   local word
-  local visual = vim.fn.mode() == "v"
+  local mode = fn.mode()
+  local visual = mode == "v" or mode == "V" or mode == "\22"
 
-  if visual == true then
-    local saved_reg = vim.fn.getreg "v"
-    vim.cmd [[noautocmd sil norm! "vy]]
-    local sele = vim.fn.getreg "v"
-    vim.fn.setreg("v", saved_reg)
-    word = utils.if_nil(opts.search, sele)
+  if visual then
+    local selection = fn.getregion(fn.getpos("v"), fn.getpos("."), { type = mode })
+    word = vim.nonnil(opts.search, table.concat(selection, "\n"))
   else
-    word = utils.if_nil(opts.search, vim.fn.expand "<cword>")
+    -- only expand when needed: errors if the cursor is not on a word
+    word = opts.search
+    if word == nil then
+      word = fn.expand("<cword>")
+    end
   end
 
   word = tostring(word)
   local search = opts.use_regex and word or escape_chars(word)
   local search_args = search == "" and { "-v", "--", "^[[:space:]]*$" } or { "--", search }
 
-  local additional_args = {}
-  if opts.additional_args ~= nil then
-    if type(opts.additional_args) == "function" then
-      additional_args = opts.additional_args(opts)
-    elseif type(opts.additional_args) == "table" then
-      additional_args = opts.additional_args
-    end
-  end
+  local additional_args = get_additional_args(opts)
 
   if opts.file_encoding then
     additional_args[#additional_args + 1] = "--encoding=" .. opts.file_encoding
@@ -239,18 +222,18 @@ files.grep_string = function(opts)
 
   local args
   if visual == true then
-    args = flatten {
+    args = flatten({
       vimgrep_arguments,
       additional_args,
       search_args,
-    }
+    })
   else
-    args = flatten {
+    args = flatten({
       vimgrep_arguments,
       additional_args,
       opts.word_match,
       search_args,
-    }
+    })
   end
 
   opts.__inverted, opts.__matches = opts_contain_invert(args)
@@ -279,21 +262,22 @@ end
 
 ---@param opts telescope.builtin.find_files.opts
 files.find_files = function(opts)
+  ---@type string[]?
   local find_command = (function()
     if opts.find_command then
       if type(opts.find_command) == "function" then
         return opts.find_command(opts)
       end
       return opts.find_command
-    elseif 1 == vim.fn.executable "rg" then
+    elseif 1 == fn.executable("rg") then
       return { "rg", "--files", "--color", "never" }
-    elseif 1 == vim.fn.executable "fd" then
+    elseif 1 == fn.executable("fd") then
       return { "fd", "--type", "f", "--color", "never" }
-    elseif 1 == vim.fn.executable "fdfind" then
+    elseif 1 == fn.executable("fdfind") then
       return { "fdfind", "--type", "f", "--color", "never" }
-    elseif 1 == vim.fn.executable "find" and vim.fn.has "win32" == 0 then
+    elseif 1 == fn.executable("find") and not utils.iswin then
       return { "find", ".", "-type", "f" }
-    elseif 1 == vim.fn.executable "where" then
+    elseif 1 == fn.executable("where") then
       return { "where", "/r", ".", "*" }
     end
   end)()
@@ -353,10 +337,10 @@ files.find_files = function(opts)
       find_command = flatten(find_command)
     end
     if no_ignore ~= nil then
-      log.warn "The `no_ignore` key is not available for the `find` command in `find_files`."
+      warn_unavailable("no_ignore", "find")
     end
     if no_ignore_parent ~= nil then
-      log.warn "The `no_ignore_parent` key is not available for the `find` command in `find_files`."
+      warn_unavailable("no_ignore_parent", "find")
     end
     if follow then
       table.insert(find_command, 2, "-L")
@@ -373,22 +357,22 @@ files.find_files = function(opts)
     end
   elseif command == "where" then
     if hidden ~= nil then
-      log.warn "The `hidden` key is not available for the Windows `where` command in `find_files`."
+      warn_unavailable("hidden", "where")
     end
     if no_ignore ~= nil then
-      log.warn "The `no_ignore` key is not available for the Windows `where` command in `find_files`."
+      warn_unavailable("no_ignore", "where")
     end
     if no_ignore_parent ~= nil then
-      log.warn "The `no_ignore_parent` key is not available for the Windows `where` command in `find_files`."
+      warn_unavailable("no_ignore_parent", "where")
     end
     if follow ~= nil then
-      log.warn "The `follow` key is not available for the Windows `where` command in `find_files`."
+      warn_unavailable("follow", "where")
     end
     if search_dirs ~= nil then
-      log.warn "The `search_dirs` key is not available for the Windows `where` command in `find_files`."
+      warn_unavailable("search_dirs", "where")
     end
     if search_file ~= nil then
-      log.warn "The `search_file` key is not available for the Windows `where` command in `find_files`."
+      warn_unavailable("search_file", "where")
     end
   end
 
@@ -411,9 +395,10 @@ end
 
 ---@param opts telescope.builtin.treesitter.opts
 files.treesitter = function(opts)
-  opts.show_line = utils.if_nil(opts.show_line, true)
+  opts.show_line = vim.nonnil(opts.show_line, true)
   local ts = vim.treesitter
-  local ft = vim.bo[opts.bufnr].filetype
+  local bufnr = opts.bufnr --[[@as integer]] -- set by `apply_config`
+  local ft = vim.bo[bufnr].filetype
   local lang = ts.language.get_lang(ft)
 
   if not (lang and ts.language.add(lang)) then
@@ -432,41 +417,37 @@ files.treesitter = function(opts)
     return
   end
 
-  local parser = assert(ts.get_parser(opts.bufnr))
+  local parser = assert(ts.get_parser(bufnr))
   parser:parse()
   local root = parser:trees()[1]:root()
 
   local results = {}
-  for id, node, _ in query:iter_captures(root, opts.bufnr) do
+  for id, node, _ in query:iter_captures(root, bufnr) do
     local kind = query.captures[id]
 
-    if node and vim.startswith(kind, "local.definition") then
+    if node and kind and vim.startswith(kind, "local.definition") then
       table.insert(results, { kind = kind:gsub("^local%.definition", ""):gsub("^%.", ""), node = node })
     end
   end
 
   results = utils.filter_symbols(results, opts)
   if vim.tbl_isempty(results) then
-    -- error message already printed in `utils.filter_symbols`
-    return
-  end
-
-  if vim.tbl_isempty(results) then
+    -- error message already printed in `utils.filter_symbols` (if any)
     return
   end
 
   pickers
     .new(opts, {
       prompt_title = "Treesitter Symbols",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = results,
         entry_maker = opts.entry_maker or make_entry.gen_from_treesitter(opts),
-      },
+      }),
       previewer = conf.grep_previewer(opts),
-      sorter = conf.prefilter_sorter {
+      sorter = conf.prefilter_sorter({
         tag = "kind",
         sorter = conf.generic_sorter(opts),
-      },
+      }),
       push_cursor_on_edit = true,
     })
     :find()
@@ -540,41 +521,42 @@ files.current_buffer_fuzzy_find = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Current Buffer Fuzzy",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = lines_with_numbers,
         entry_maker = opts.entry_maker or make_entry.gen_from_buffer_lines(opts),
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       previewer = conf.grep_previewer(opts),
       attach_mappings = function()
         actions.select_default:replace(function(prompt_bufnr)
           local selection = action_state.get_selected_entry()
           if not selection then
-            utils.__warn_no_selection "builtin.current_buffer_fuzzy_find"
+            utils.__warn_no_selection("builtin.current_buffer_fuzzy_find")
             return
           end
           local current_picker = action_state.get_current_picker(prompt_bufnr)
-          local searched_for = require("telescope.actions.state").get_current_line()
+          local searched_for = action_state.get_current_line()
 
-          ---@type number[] | {start:number, end:number?, highlight:string?}[]
-          local highlights = current_picker.sorter:highlighter(searched_for, selection.ordinal) or {}
-          highlights = vim.tbl_map(function(hl)
+          local sorter = current_picker.sorter
+          ---@type telescope.Highlights
+          local sorter_highlights = sorter.highlighter and sorter:highlighter(searched_for, selection.ordinal) or {}
+          local highlights = vim.tbl_map(function(hl)
             if type(hl) == "table" and hl.start then
               return hl.start
             elseif type(hl) == "number" then
               return hl
             end
-            error "Invalid higlighter fn"
-          end, highlights)
+            error("Invalid higlighter fn")
+          end, sorter_highlights)
 
           local first_col = 0
           if #highlights > 0 then
-            first_col = math.min(unpack(highlights)) - 1
+            first_col = math.min(unpack(highlights) --[[@as integer]]) --[[@as integer]] - 1
           end
 
           actions.close(prompt_bufnr)
           vim.schedule(function()
-            vim.cmd "normal! m'"
+            vim.cmd.normal({ "m'", bang = true })
             api.nvim_win_set_cursor(0, { selection.lnum, first_col })
           end)
         end)
@@ -587,9 +569,9 @@ end
 
 ---@param opts telescope.builtin.tags.opts
 files.tags = function(opts)
-  local tagfiles = opts.ctags_file and { opts.ctags_file } or vim.fn.tagfiles()
+  local tagfiles = opts.ctags_file and { opts.ctags_file } or fn.tagfiles()
   for i, ctags_file in ipairs(tagfiles) do
-    tagfiles[i] = vim.fn.expand(ctags_file, true)
+    tagfiles[i] = fn.expand(ctags_file, true)
   end
   if vim.tbl_isempty(tagfiles) then
     utils.notify("builtin.tags", {
@@ -598,16 +580,32 @@ files.tags = function(opts)
     })
     return
   end
-  opts.entry_maker = utils.if_nil(opts.entry_maker, make_entry.gen_from_ctags(opts))
+  -- with 'tagrelative', relative file names are relative to the directory of their tags file; the files are
+  -- read with one `cat`, so this is only possible if they are all in the same directory
+  local tags_dir
+  if vim.o.tagrelative then
+    for _, ctags_file in ipairs(tagfiles) do
+      local dir = vim.fs.normalize(vim.fs.dirname(vim.fs.abspath(ctags_file)))
+      if tags_dir and dir ~= tags_dir then
+        tags_dir = nil
+        break
+      end
+      tags_dir = dir
+    end
+    if tags_dir == vim.fs.normalize(vim.uv.cwd() or "") then
+      tags_dir = nil
+    end
+  end
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_ctags(opts, tags_dir))
 
   pickers
     .new(opts, {
       prompt_title = "Tags",
-      finder = finders.new_oneshot_job(flatten { "cat", tagfiles }, opts),
+      finder = finders.new_oneshot_job(flatten({ "cat", tagfiles }), opts),
       previewer = previewers.ctags.new(opts),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function()
-        action_set.select:enhance {
+        action_set.select:enhance({
           post = function()
             local selection = action_state.get_selected_entry()
             if not selection then
@@ -616,20 +614,20 @@ files.tags = function(opts)
 
             if selection.scode then
               -- un-escape / then escape required
-              -- special chars for vim.fn.search()
+              -- special chars for fn.search()
               -- ] ~ *
               local scode = selection.scode:gsub([[\/]], "/"):gsub("[%]~*]", function(x)
                 return "\\" .. x
               end)
 
-              vim.cmd "keepjumps norm! gg"
-              vim.fn.search(scode)
-              vim.cmd "norm! zz"
+              vim.cmd.normal({ "gg", bang = true, mods = { keepjumps = true } })
+              fn.search(scode)
+              vim.cmd.normal({ "zz", bang = true })
             else
               api.nvim_win_set_cursor(0, { selection.lnum, 0 })
             end
           end,
-        }
+        })
         return true
       end,
     })
@@ -642,7 +640,7 @@ files.current_buffer_tags = function(opts)
     prompt_title = "Current Buffer Tags",
     only_current_file = true,
     path_display = "hidden",
-  }, opts))
+  }, opts) --[[@as telescope.builtin.tags.opts]])
 end
 
 local function apply_checks(mod)

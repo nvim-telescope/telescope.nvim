@@ -1,16 +1,17 @@
+local uv = vim.uv
+local fn = vim.fn
 local api = vim.api
 
-local actions = require "telescope.actions"
-local action_set = require "telescope.actions.set"
-local action_state = require "telescope.actions.state"
-local finders = require "telescope.finders"
-local make_entry = require "telescope.make_entry"
-local Path = require "plenary.path"
-local pickers = require "telescope.pickers"
-local previewers = require "telescope.previewers"
-local p_window = require "telescope.pickers.window"
-local state = require "telescope.state"
-local utils = require "telescope.utils"
+local actions = require("telescope.actions")
+local action_set = require("telescope.actions.set")
+local action_state = require("telescope.actions.state")
+local finders = require("telescope.finders")
+local make_entry = require("telescope.make_entry")
+local pickers = require("telescope.pickers")
+local previewers = require("telescope.previewers")
+local p_window = require("telescope.pickers.window")
+local state = require("telescope.state")
+local utils = require("telescope.utils")
 
 local conf = require("telescope.config").values
 
@@ -28,26 +29,27 @@ local function apply_cwd_only_aliases(opts)
   return opts
 end
 
----@return boolean
-local function buf_in_cwd(bufname, cwd)
-  if cwd:sub(-1) ~= Path.path.sep then
-    cwd = cwd .. Path.path.sep
+-- Command modifiers for the `cmd` of `action_set.select` ("default", "horizontal", "vertical", "tab")
+local function split_mods(cmd)
+  if cmd == "vertical" then
+    return { vertical = true }
+  elseif cmd == "tab" then
+    return { tab = api.nvim_tabpage_get_number(0) } -- like `:tab`: after the current tab page
   end
-  local bufname_prefix = bufname:sub(1, #cwd)
-  return bufname_prefix == cwd
+  return {}
 end
 
 local internal = {}
 
 ---@param opts telescope.builtin.builtin.opts
 internal.builtin = function(opts)
-  opts.include_extensions = utils.if_nil(opts.include_extensions, false)
-  opts.use_default_opts = utils.if_nil(opts.use_default_opts, false)
+  opts.include_extensions = vim.nonnil(opts.include_extensions, false)
+  opts.use_default_opts = vim.nonnil(opts.use_default_opts, false)
 
   local objs = {}
 
-  for k, v in pairs(require "telescope.builtin") do
-    local debug_info = debug.getinfo(v)
+  for k, v in pairs(require("telescope.builtin")) do
+    local debug_info = debug.getinfo(v) --[[@as debuglib.DebugInfo]]
     table.insert(objs, {
       filename = string.sub(debug_info.source, 2),
       text = k,
@@ -62,7 +64,7 @@ internal.builtin = function(opts)
       for func_name, func_obj in pairs(funcs) do
         -- Only include exported functions whose name doesn't begin with an underscore
         if type(func_obj) == "function" and string.sub(func_name, 0, 1) ~= "_" then
-          local debug_info = debug.getinfo(func_obj)
+          local debug_info = debug.getinfo(func_obj) --[[@as debuglib.DebugInfo]]
           table.insert(objs, {
             filename = string.sub(debug_info.source, 2),
             text = string.format("%s : %s", ext, func_name),
@@ -81,7 +83,7 @@ internal.builtin = function(opts)
   pickers
     .new(opts, {
       prompt_title = title,
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = objs,
         entry_maker = function(entry)
           return make_entry.set_default_entry_mt({
@@ -92,14 +94,14 @@ internal.builtin = function(opts)
             filename = entry.filename,
           }, opts)
         end,
-      },
+      }),
       previewer = previewers.builtin.new(opts),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(_)
         actions.select_default:replace(function(prompt_bufnr)
           local selection = action_state.get_selected_entry()
           if not selection then
-            utils.__warn_no_selection "builtin.builtin"
+            utils.__warn_no_selection("builtin.builtin")
             return
           end
 
@@ -134,9 +136,9 @@ end
 ---@param opts telescope.builtin.resume.opts: options to pass to the picker
 internal.resume = function(opts)
   opts = opts or {}
-  opts.cache_index = utils.if_nil(opts.cache_index, 1)
+  opts.cache_index = vim.nonnil(opts.cache_index, 1)
 
-  local cached_pickers = state.get_global_key "cached_pickers"
+  local cached_pickers = state.get_global_key("cached_pickers")
   if cached_pickers == nil or vim.tbl_isempty(cached_pickers) then
     utils.notify("builtin.resume", {
       msg = "No cached picker(s).",
@@ -172,7 +174,7 @@ internal.resume = function(opts)
   picker.previewer = picker.all_previewers
   if picker.hidden_previewer then
     picker.hidden_previewer = nil
-    opts.previewer = utils.if_nil(opts.previewer, false)
+    opts.previewer = vim.nonnil(opts.previewer, false)
   end
   opts.resumed_picker = true
   pickers.new(opts, picker):find()
@@ -180,7 +182,7 @@ end
 
 ---@param opts telescope.builtin.pickers.opts: options to pass to the picker
 internal.pickers = function(opts)
-  local cached_pickers = state.get_global_key "cached_pickers"
+  local cached_pickers = state.get_global_key("cached_pickers")
   if cached_pickers == nil or vim.tbl_isempty(cached_pickers) then
     utils.notify("builtin.pickers", {
       msg = "No cached picker(s).",
@@ -200,10 +202,10 @@ internal.pickers = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Pickers",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = cached_pickers,
         entry_maker = make_entry.gen_from_picker(opts),
-      },
+      }),
       previewer = previewers.pickers.new(opts),
       sorter = conf.generic_sorter(opts),
       cache_picker = false,
@@ -227,7 +229,7 @@ internal.pickers = function(opts)
           opts.cache_picker = opts._cache_picker
           opts["cache_index"] = selection_index
           opts["initial_mode"] = cached_pickers[selection_index].initial_mode
-          internal.resume(opts)
+          internal.resume(opts --[[@as telescope.builtin.resume.opts]])
         end)
         map({ "i", "n" }, "<C-x>", actions.remove_selected_picker)
         return true
@@ -236,71 +238,22 @@ internal.pickers = function(opts)
     :find()
 end
 
----@param opts telescope.builtin.planets.opts: options to pass to the picker
-internal.planets = function(opts)
-  local show_pluto = opts.show_pluto or false
-  local show_moon = opts.show_moon or false
-
-  local sourced_file = require("plenary.debug_utils").sourced_filepath()
-  local base_directory = vim.fn.fnamemodify(sourced_file, ":h:h:h:h")
-
-  local globbed_files = vim.fn.globpath(base_directory .. "/data/memes/planets/", "*", true, true)
-  local acceptable_files = {}
-  for _, v in ipairs(globbed_files) do
-    if (show_pluto or not v:find "pluto") and (show_moon or not v:find "moon") then
-      table.insert(acceptable_files, vim.fn.fnamemodify(v, ":t"))
-    end
-  end
-
-  pickers
-    .new(opts, {
-      prompt_title = "Planets",
-      finder = finders.new_table {
-        results = acceptable_files,
-        entry_maker = function(line)
-          return make_entry.set_default_entry_mt({
-            ordinal = line,
-            display = line,
-            filename = base_directory .. "/data/memes/planets/" .. line,
-          }, opts)
-        end,
-      },
-      previewer = previewers.cat.new(opts),
-      sorter = conf.generic_sorter(opts),
-      attach_mappings = function(prompt_bufnr)
-        actions.select_default:replace(function()
-          local selection = action_state.get_selected_entry()
-          if selection == nil then
-            utils.__warn_no_selection "builtin.planets"
-            return
-          end
-
-          actions.close(prompt_bufnr)
-          print("Enjoy astronomy! You viewed:", selection.display)
-        end)
-
-        return true
-      end,
-    })
-    :find()
-end
-
 ---@param opts telescope.builtin.symbol.opts: options to pass to the picker
 internal.symbols = function(opts)
-  local initial_mode = vim.fn.mode()
+  local initial_mode = fn.mode()
   local files = api.nvim_get_runtime_file("data/telescope-sources/*.json", true)
   local data_path = (function()
     if not opts.symbol_path then
-      return Path:new { vim.fn.stdpath "data", "telescope", "symbols" }
+      return vim.fs.joinpath(fn.stdpath("data"), "telescope", "symbols")
     else
-      return Path:new { opts.symbol_path }
+      return vim.fs.abspath(opts.symbol_path)
     end
   end)()
-  if data_path:exists() then
+  if uv.fs_stat(data_path) then
     for _, v in
       ipairs(vim.fs.find(function(name, _)
-        return name:match "%.json$"
-      end, { path = data_path:absolute(), limit = math.huge, type = "file" }))
+        return name:match("%.json$")
+      end, { path = data_path, limit = math.huge, type = "file" }))
     do
       table.insert(files, v)
     end
@@ -330,7 +283,7 @@ internal.symbols = function(opts)
 
   local results = {}
   for _, source in ipairs(sources) do
-    local data = vim.json.decode(Path:new(source):read())
+    local data = vim.json.decode(utils.read_file(source))
     for _, entry in ipairs(data) do
       table.insert(results, entry)
     end
@@ -339,7 +292,7 @@ internal.symbols = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Symbols",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = results,
         entry_maker = function(entry)
           return make_entry.set_default_entry_mt({
@@ -348,7 +301,7 @@ internal.symbols = function(opts)
             display = entry[1] .. " " .. entry[2],
           }, opts)
         end,
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(_)
         if initial_mode == "i" then
@@ -367,21 +320,19 @@ internal.commands = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Commands",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = (function()
-          local command_iter = api.nvim_get_commands {}
+          local command_iter = api.nvim_get_commands({})
           local commands = {}
 
           for _, cmd in pairs(command_iter) do
             table.insert(commands, cmd)
           end
 
-          local need_buf_command = utils.if_nil(opts.show_buf_command, true)
+          local need_buf_command = vim.nonnil(opts.show_buf_command, true)
 
           if need_buf_command then
-            local buf_command_iter = api.nvim_buf_get_commands(0, {})
-            buf_command_iter[true] = nil -- remove the redundant entry
-            for _, cmd in pairs(buf_command_iter) do
+            for _, cmd in pairs(api.nvim_buf_get_commands(0, {})) do
               table.insert(commands, cmd)
             end
           end
@@ -389,13 +340,13 @@ internal.commands = function(opts)
         end)(),
 
         entry_maker = opts.entry_maker or make_entry.gen_from_commands(opts),
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.commands"
+            utils.__warn_no_selection("builtin.commands")
             return
           end
 
@@ -404,10 +355,10 @@ internal.commands = function(opts)
           local cmd = string.format([[:%s ]], val.name)
 
           if val.nargs == "0" then
-            local cr = api.nvim_replace_termcodes("<cr>", true, false, true)
+            local cr = vim.keycode("<CR>")
             cmd = cmd .. cr
           end
-          vim.cmd [[stopinsert]]
+          vim.cmd.stopinsert()
           api.nvim_feedkeys(cmd, "nt", false)
         end)
 
@@ -419,8 +370,8 @@ end
 
 ---@param opts telescope.builtin.quickfix.opts: options to pass to the picker
 internal.quickfix = function(opts)
-  local qf_identifier = opts.id or utils.if_nil(opts.nr, 0)
-  local locations = vim.fn.getqflist({ [opts.id and "id" or "nr"] = qf_identifier, items = true }).items
+  local qf_identifier = opts.id or vim.nonnil(opts.nr, 0)
+  local locations = fn.getqflist({ [opts.id and "id" or "nr"] = qf_identifier, items = 1 }).items --[[@as table[] ]]
 
   if vim.tbl_isempty(locations) then
     utils.notify("builtin.quickfix", { msg = "No quickfix items", level = "INFO" })
@@ -430,10 +381,10 @@ internal.quickfix = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Quickfix",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = locations,
         entry_maker = opts.entry_maker or make_entry.gen_from_quickfix(opts),
-      },
+      }),
       previewer = conf.qflist_previewer(opts),
       sorter = conf.generic_sorter(opts),
     })
@@ -445,12 +396,12 @@ internal.quickfixhistory = function(opts)
   local qflists = {}
   for i = 1, 10 do -- (n)vim keeps at most 10 quickfix lists in full
     -- qf weirdness: id = 0 gets id of quickfix list nr
-    local qflist = vim.fn.getqflist { nr = i, id = 0, title = true, items = true }
+    local qflist = fn.getqflist({ nr = i, id = 0, title = 1, items = 1 }) --[[@as { id: integer, title: string, items: table[] }]]
     if not vim.tbl_isempty(qflist.items) then
       table.insert(qflists, qflist)
     end
   end
-  local entry_maker = opts.make_entry
+  local entry_maker = opts.entry_maker
     or function(entry)
       return make_entry.set_default_entry_mt({
         value = entry.title or "Untitled",
@@ -465,11 +416,11 @@ internal.quickfixhistory = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Quickfix History",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = qflists,
         entry_maker = entry_maker,
-      },
-      previewer = previewers.new_buffer_previewer {
+      }),
+      previewer = previewers.new_buffer_previewer({
         title = "Quickfix List Preview",
         dyn_title = function(_, entry)
           return entry.title
@@ -488,20 +439,30 @@ internal.quickfixhistory = function(opts)
           end, entry.items)
           api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false, entries)
         end,
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(_, map)
         action_set.select:replace(function(prompt_bufnr)
-          local nr = action_state.get_selected_entry().nr
+          local selection = action_state.get_selected_entry()
+          if selection == nil then
+            utils.__warn_no_selection("builtin.quickfixhistory")
+            return
+          end
+          local nr = selection.nr
           actions.close(prompt_bufnr)
-          internal.quickfix { nr = nr }
+          internal.quickfix({ nr = nr, bufnr = opts.bufnr, winnr = opts.winnr })
         end)
 
         map({ "i", "n" }, "<C-q>", function(prompt_bufnr)
-          local nr = action_state.get_selected_entry().nr
+          local selection = action_state.get_selected_entry()
+          if selection == nil then
+            utils.__warn_no_selection("builtin.quickfixhistory")
+            return
+          end
+          local nr = selection.nr
           actions.close(prompt_bufnr)
-          vim.cmd(nr .. "chistory")
-          vim.cmd "botright copen"
+          vim.cmd.chistory({ count = nr })
+          vim.cmd.copen({ mods = { split = "botright" } })
         end)
         return true
       end,
@@ -511,7 +472,7 @@ end
 
 ---@param opts telescope.builtin.loclist.opts: options to pass to the picker
 internal.loclist = function(opts)
-  local locations = vim.fn.getloclist(0)
+  local locations = fn.getloclist(0)
   local filenames = {}
   for _, value in pairs(locations) do
     local bufnr = value.bufnr
@@ -529,10 +490,10 @@ internal.loclist = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Loclist",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = locations,
         entry_maker = opts.entry_maker or make_entry.gen_from_quickfix(opts),
-      },
+      }),
       previewer = conf.qflist_previewer(opts),
       sorter = conf.generic_sorter(opts),
     })
@@ -542,26 +503,22 @@ end
 ---@param opts telescope.builtin.oldfiles.opts: options to pass to the picker
 internal.oldfiles = function(opts)
   opts = apply_cwd_only_aliases(opts)
-  opts.include_current_session = utils.if_nil(opts.include_current_session, true)
+  opts.include_current_session = vim.nonnil(opts.include_current_session, true)
 
   local current_buffer = api.nvim_get_current_buf()
-  local current_file = api.nvim_buf_get_name(current_buffer)
+  local current_file = utils.normalize_sep(api.nvim_buf_get_name(current_buffer))
   local results = {}
 
-  if utils.iswin then -- for slash problem in windows
-    current_file = current_file:gsub("/", "\\")
-  end
-
   if opts.include_current_session then
-    for _, buffer in ipairs(utils.split_lines(vim.fn.execute ":buffers! t")) do
-      local match = tonumber(string.match(buffer, "%s*(%d+)"))
-      local open_by_lsp = string.match(buffer, "line 0$")
-      if match and not open_by_lsp then
-        local file = api.nvim_buf_get_name(match)
-        if utils.iswin then
-          file = file:gsub("/", "\\")
-        end
-        if vim.uv.fs_stat(file) and match ~= current_buffer then
+    local buffers = fn.getbufinfo()
+    table.sort(buffers, function(a, b) -- most recently used first, like `:ls t`
+      return a.lastused > b.lastused or (a.lastused == b.lastused and a.bufnr > b.bufnr)
+    end)
+    for _, info in ipairs(buffers) do
+      -- `lnum` 0: never shown in a window (e.g. loaded by an LSP client)
+      if info.lnum > 0 and info.bufnr ~= current_buffer then
+        local file = utils.normalize_sep(info.name)
+        if uv.fs_stat(file) then
           table.insert(results, file)
         end
       end
@@ -569,19 +526,17 @@ internal.oldfiles = function(opts)
   end
 
   for _, file in ipairs(vim.v.oldfiles) do
-    if utils.iswin then
-      file = file:gsub("/", "\\")
-    end
-    local file_stat = vim.uv.fs_stat(file)
+    file = utils.normalize_sep(file)
+    local file_stat = uv.fs_stat(file)
     if file_stat and file_stat.type == "file" and not vim.tbl_contains(results, file) and file ~= current_file then
       table.insert(results, file)
     end
   end
 
   if opts.cwd_only or opts.cwd then
-    local cwd = opts.cwd_only and vim.uv.cwd() or opts.cwd
+    local cwd = opts.cwd_only and uv.cwd() or opts.cwd
     results = vim.tbl_filter(function(file)
-      return buf_in_cwd(file, cwd)
+      return utils.make_relative(file, cwd) ~= file
     end, results)
   end
 
@@ -589,37 +544,31 @@ internal.oldfiles = function(opts)
     .new(opts, {
       prompt_title = "Oldfiles",
       __locations_input = true,
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = results,
         entry_maker = opts.entry_maker or make_entry.gen_from_file(opts),
-      },
+      }),
       sorter = conf.file_sorter(opts),
       previewer = conf.grep_previewer(opts),
     })
     :find()
 end
 
----@param opts telescope.builtin.commands_history.opts: options to pass to the picker
-internal.command_history = function(opts)
-  local history_string = vim.fn.execute "history cmd"
-  local history_list = utils.split_lines(history_string)
-
-  local results = {}
-  local filter_fn = opts.filter_fn
-
-  for i = #history_list, 3, -1 do
-    local item = history_list[i]
-    local _, finish = string.find(item, "%d+ +")
-    local cmd = string.sub(item, finish + 1)
-
-    if filter_fn then
-      if filter_fn(cmd) then
-        table.insert(results, cmd)
-      end
-    else
-      table.insert(results, cmd)
+-- The entries of history `name` ("cmd", "search"), newest first (`:history` would truncate long ones).
+local function history_entries(name, filter_fn)
+  local entries = {}
+  for i = fn.histnr(name), 1, -1 do
+    local entry = fn.histget(name, i)
+    if entry ~= "" and (not filter_fn or filter_fn(entry)) then
+      entries[#entries + 1] = entry
     end
   end
+  return entries
+end
+
+---@param opts telescope.builtin.commands_history.opts: options to pass to the picker
+internal.command_history = function(opts)
+  local results = history_entries("cmd", opts.filter_fn)
 
   pickers
     .new(opts, {
@@ -631,9 +580,6 @@ internal.command_history = function(opts)
         actions.select_default:replace(actions.set_command_line)
         map({ "i", "n" }, "<C-e>", actions.edit_command_line)
 
-        -- TODO: Find a way to insert the text... it seems hard.
-        -- map('i', '<C-i>', actions.insert_value, { expr = true })
-
         return true
       end,
     })
@@ -642,15 +588,7 @@ end
 
 ---@param opts telescope.builtin.search_history.opts: options to pass to the picker
 internal.search_history = function(opts)
-  local search_string = vim.fn.execute "history search"
-  local search_list = utils.split_lines(search_string)
-
-  local results = {}
-  for i = #search_list, 3, -1 do
-    local item = search_list[i]
-    local _, finish = string.find(item, "%d+ +")
-    table.insert(results, string.sub(item, finish + 1))
-  end
+  local results = history_entries("search")
 
   pickers
     .new(opts, {
@@ -662,9 +600,6 @@ internal.search_history = function(opts)
         actions.select_default:replace(actions.set_search_line)
         map({ "i", "n" }, "<C-e>", actions.edit_search_line)
 
-        -- TODO: Find a way to insert the text... it seems hard.
-        -- map('i', '<C-i>', actions.insert_value, { expr = true })
-
         return true
       end,
     })
@@ -675,8 +610,8 @@ end
 internal.vim_options = function(opts)
   local res = {}
   for _, v in pairs(api.nvim_get_all_options_info()) do
-    local ok, value = pcall(api.nvim_get_option_value, v.name, {})
-    if ok then
+    local value = vim.npcall(api.nvim_get_option_value, v.name, {})
+    if value ~= nil then
       v.value = value
       table.insert(res, v)
     end
@@ -688,22 +623,22 @@ internal.vim_options = function(opts)
   pickers
     .new(opts, {
       prompt_title = "options",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = res,
         entry_maker = opts.entry_maker or make_entry.gen_from_vimoptions(opts),
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function()
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.vim_options"
+            utils.__warn_no_selection("builtin.vim_options")
             return
           end
 
           local esc = ""
-          if vim.fn.mode() == "i" then
-            esc = api.nvim_replace_termcodes("<esc>", true, false, true)
+          if fn.mode() == "i" then
+            esc = vim.keycode("<Esc>")
           end
 
           api.nvim_feedkeys(
@@ -722,11 +657,11 @@ end
 
 ---@param opts telescope.builtin.help_tags.opts: options to pass to the picker
 internal.help_tags = function(opts)
-  opts.lang = utils.if_nil(opts.lang, vim.o.helplang)
-  opts.fallback = utils.if_nil(opts.fallback, true)
+  opts.lang = vim.nonnil(opts.lang, vim.o.helplang)
+  opts.fallback = vim.nonnil(opts.fallback, true)
   opts.file_ignore_patterns = {}
 
-  local langs = vim.split(opts.lang, ",", { trimempty = true })
+  local langs = vim.split(opts.lang --[[@as string]], ",", { trimempty = true })
   if opts.fallback and not vim.tbl_contains(langs, "en") then
     table.insert(langs, "en")
   end
@@ -752,17 +687,17 @@ internal.help_tags = function(opts)
   -- extend the runtime path with all plugins not loaded by lazy.nvim
   local lazy = package.loaded["lazy.core.util"]
   if lazy and lazy.get_unloaded_rtp then
-    local paths = lazy.get_unloaded_rtp ""
+    local paths = lazy.get_unloaded_rtp("")
     if #paths > 0 then
       rtp = rtp .. "," .. table.concat(paths, ",")
     end
   end
-  local all_files = vim.fn.globpath(rtp, "doc/*", 1, 1)
+  local all_files = fn.globpath(rtp, "doc/*", true, true)
   for _, fullpath in ipairs(all_files) do
     local file = utils.path_tail(fullpath)
     if file == "tags" then
       add_tag_file("en", fullpath)
-    elseif file:match "^tags%-..$" then
+    elseif file:match("^tags%-..$") then
       local lang = file:sub(-2)
       add_tag_file(lang, fullpath)
     else
@@ -772,25 +707,19 @@ internal.help_tags = function(opts)
 
   local tags = {}
   local tags_map = {}
-  local delimiter = string.char(9)
   for _, lang in ipairs(langs) do
     for _, file in ipairs(tag_files[lang] or {}) do
-      local lines = utils.split_lines(Path:new(file):read(), { trimempty = true })
-      for _, line in ipairs(lines) do
-        -- TODO: also ignore tagComment starting with ';'
-        if not line:match "^!_TAG_" then
-          local fields = vim.split(line, delimiter, { trimempty = true })
-          if #fields == 3 and not tags_map[fields[1]] then
-            if fields[1] ~= "help-tags" or fields[2] ~= "tags" then
-              table.insert(tags, {
-                name = fields[1],
-                filename = help_files[fields[2]],
-                cmd = fields[3],
-                lang = lang,
-              })
-              tags_map[fields[1]] = true
-            end
-          end
+      for line in utils.read_file(file):gmatch("[^\r\n]+") do
+        -- name, file and search command; skips the `!_TAG_` header lines
+        local name, file_name, cmd = line:match("^([^\t]+)\t([^\t]+)\t([^\t]+)$")
+        if
+          name
+          and not tags_map[name]
+          and name:sub(1, 6) ~= "!_TAG_"
+          and (name ~= "help-tags" or file_name ~= "tags")
+        then
+          tags[#tags + 1] = { name = name, filename = help_files[file_name], cmd = cmd, lang = lang }
+          tags_map[name] = true
         end
       end
     end
@@ -799,7 +728,7 @@ internal.help_tags = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Help",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = tags,
         entry_maker = function(entry)
           return make_entry.set_default_entry_mt({
@@ -810,25 +739,19 @@ internal.help_tags = function(opts)
             cmd = entry.cmd,
           }, opts)
         end,
-      },
+      }),
       previewer = previewers.help.new(opts),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
         action_set.select:replace(function(_, cmd)
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.help_tags"
+            utils.__warn_no_selection("builtin.help_tags")
             return
           end
 
           actions.close(prompt_bufnr)
-          if cmd == "default" or cmd == "horizontal" then
-            vim.cmd("help " .. selection.value)
-          elseif cmd == "vertical" then
-            vim.cmd("vert help " .. selection.value)
-          elseif cmd == "tab" then
-            vim.cmd("tab help " .. selection.value)
-          end
+          vim.cmd.help({ selection.value, mods = split_mods(cmd) })
         end)
 
         return true
@@ -839,13 +762,13 @@ end
 
 ---@param opts telescope.builtin.man_pages.opts: options to pass to the picker
 internal.man_pages = function(opts)
-  opts.sections = utils.if_nil(opts.sections, { "1" })
+  opts.sections = vim.nonnil(opts.sections, { "1" })
   assert(vim.islist(opts.sections), "sections should be a list")
   opts.man_cmd = utils.get_lazy_default(opts.man_cmd, function()
-    local uname = vim.uv.os_uname()
+    local uname = uv.os_uname() --[[@as uv.os_uname.info]]
     local sysname = string.lower(uname.sysname)
     if sysname == "darwin" then
-      local major_version = tonumber(vim.fn.matchlist(uname.release, [[^\(\d\+\)\..*]])[2]) or 0
+      local major_version = tonumber(fn.matchlist(uname.release, [[^\(\d\+\)\..*]])[2]) or 0
       return major_version >= 22 and { "apropos", "." } or { "apropos", " " }
     elseif sysname == "freebsd" then
       return { "apropos", "." }
@@ -854,7 +777,6 @@ internal.man_pages = function(opts)
     end
   end)
   opts.entry_maker = opts.entry_maker or make_entry.gen_from_apropos(opts)
-  opts.env = { PATH = vim.env.PATH, MANPATH = vim.env.MANPATH }
 
   pickers
     .new(opts, {
@@ -866,19 +788,12 @@ internal.man_pages = function(opts)
         action_set.select:replace(function(_, cmd)
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.man_pages"
+            utils.__warn_no_selection("builtin.man_pages")
             return
           end
 
-          local args = selection.section .. " " .. selection.value
           actions.close(prompt_bufnr)
-          if cmd == "default" or cmd == "horizontal" then
-            vim.cmd("Man " .. args)
-          elseif cmd == "vertical" then
-            vim.cmd("vert Man " .. args)
-          elseif cmd == "tab" then
-            vim.cmd("tab Man " .. args)
-          end
+          vim.cmd.Man({ selection.section, selection.value, mods = split_mods(cmd) })
         end)
 
         return true
@@ -889,30 +804,26 @@ end
 
 ---@param opts telescope.builtin.reload.opts: options to pass to the picker
 internal.reloader = function(opts)
-  local package_list = vim.tbl_keys(package.loaded)
+  -- only reloadable modules: Lua tables loaded from a file, without a leading `_`
+  local package_list = vim.tbl_filter(function(module_name)
+    return type(require(module_name)) == "table"
+      and module_name:sub(1, 1) ~= "_"
+      and utils.__module_path(module_name) ~= nil
+  end, vim.tbl_keys(package.loaded))
 
-  -- filter out packages we don't want and track the longest package name
   local column_len = 0
-  for index, module_name in pairs(package_list) do
-    if
-      type(require(module_name)) ~= "table"
-      or module_name:sub(1, 1) == "_"
-      or package.searchpath(module_name, package.path) == nil
-    then
-      table.remove(package_list, index)
-    elseif #module_name > column_len then
-      column_len = #module_name
-    end
+  for _, module_name in ipairs(package_list) do
+    column_len = math.max(column_len, #module_name)
   end
-  opts.column_len = utils.if_nil(opts.column_len, column_len)
+  opts.column_len = vim.nonnil(opts.column_len, column_len)
 
   pickers
     .new(opts, {
       prompt_title = "Packages",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = package_list,
         entry_maker = opts.entry_maker or make_entry.gen_from_packages(opts),
-      },
+      }),
       -- previewer = previewers.vim_buffer.new(opts),
       sorter = conf.generic_sorter(opts),
 
@@ -920,12 +831,16 @@ internal.reloader = function(opts)
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.reloader"
+            utils.__warn_no_selection("builtin.reloader")
             return
           end
 
           actions.close(prompt_bufnr)
-          require("plenary.reload").reload_module(selection.value)
+          for name, _ in pairs(package.loaded) do
+            if vim.startswith(name, selection.value) then
+              package.loaded[name] = nil
+            end
+          end
           utils.notify("builtin.reloader", {
             msg = string.format("[%s] - module reloaded", selection.value),
             level = "INFO",
@@ -942,8 +857,14 @@ end
 internal.buffers = function(opts)
   opts = apply_cwd_only_aliases(opts)
 
+  -- in one call: `getbufinfo(bufnr)` takes time proportional to the number of buffers
+  local infos = {} ---@type table<integer, vim.fn.getbufinfo.ret.item>
+  for _, info in ipairs(fn.getbufinfo({ buflisted = 1 })) do
+    infos[info.bufnr] = info
+  end
+
   local bufnrs = vim.tbl_filter(function(bufnr)
-    if 1 ~= vim.fn.buflisted(bufnr) then
+    if not infos[bufnr] then
       return false
     end
     -- only hide unloaded buffers if opts.show_all_buffers is false, keep them listed if true or nil
@@ -954,12 +875,12 @@ internal.buffers = function(opts)
       return false
     end
 
-    local bufname = api.nvim_buf_get_name(bufnr)
+    local bufname = utils.normalize_sep(api.nvim_buf_get_name(bufnr))
 
-    if opts.cwd_only and not buf_in_cwd(bufname, vim.uv.cwd()) then
+    if opts.cwd_only and utils.make_relative(bufname, uv.cwd()) == bufname then
       return false
     end
-    if not opts.cwd_only and opts.cwd and not buf_in_cwd(bufname, opts.cwd) then
+    if not opts.cwd_only and opts.cwd and utils.make_relative(bufname, opts.cwd) == bufname then
       return false
     end
     return true
@@ -972,7 +893,7 @@ internal.buffers = function(opts)
 
   if opts.sort_mru then
     table.sort(bufnrs, function(a, b)
-      return vim.fn.getbufinfo(a)[1].lastused > vim.fn.getbufinfo(b)[1].lastused
+      return infos[a].lastused > infos[b].lastused
     end)
   end
 
@@ -982,8 +903,10 @@ internal.buffers = function(opts)
 
   local buffers = {}
   local default_selection_idx = 1
+  -- once: without an alternate buffer, `bufnr("#")` matches "#" against every buffer name
+  local current, alternate = api.nvim_get_current_buf(), fn.bufnr("#")
   for i, bufnr in ipairs(bufnrs) do
-    local flag = bufnr == vim.fn.bufnr "" and "%" or (bufnr == vim.fn.bufnr "#" and "#" or " ")
+    local flag = bufnr == current and "%" or (bufnr == alternate and "#" or " ")
 
     if opts.sort_lastused and not opts.ignore_current_buffer and flag == "#" then
       default_selection_idx = 2
@@ -992,7 +915,7 @@ internal.buffers = function(opts)
     local element = {
       bufnr = bufnr,
       flag = flag,
-      info = vim.fn.getbufinfo(bufnr)[1],
+      info = infos[bufnr],
     }
 
     if opts.sort_lastused and (flag == "#" or flag == "%") then
@@ -1007,17 +930,17 @@ internal.buffers = function(opts)
   end
 
   if not opts.bufnr_width then
-    local max_bufnr = math.max(unpack(bufnrs))
+    local max_bufnr = math.max(unpack(bufnrs) --[[@as integer]])
     opts.bufnr_width = #tostring(max_bufnr)
   end
 
   pickers
     .new(opts, {
       prompt_title = "Buffers",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = buffers,
         entry_maker = opts.entry_maker or make_entry.gen_from_buffer(opts),
-      },
+      }),
       previewer = conf.grep_previewer(opts),
       sorter = conf.generic_sorter(opts),
       default_selection_index = default_selection_idx,
@@ -1030,6 +953,49 @@ internal.buffers = function(opts)
 end
 
 ---@param opts telescope.builtin.colorscheme.opts: options to pass to the picker
+internal.ui_select = function(opts)
+  local items = opts.items or {}
+  local format_item = opts.format_item or tostring
+  local on_choice = opts.on_choice or function() end
+  if #items == 0 then
+    utils.notify("builtin.ui_select", { msg = "No items to select", level = "INFO" })
+    vim.schedule(function()
+      on_choice(nil, nil)
+    end)
+    return
+  end
+
+  local choice -- the selected entry
+  pickers
+    .new(opts, {
+      prompt_title = (opts.prompt or "Select one of"):gsub("\n", " "):gsub(":%s*$", ""),
+      finder = finders.new_table({
+        results = items,
+        entry_maker = function(item)
+          local text = format_item(item)
+          return { value = item, display = text, ordinal = text }
+        end,
+      }),
+      sorter = conf.generic_sorter(opts),
+      on_close = function()
+        vim.schedule(function()
+          on_choice(choice and choice.value, choice and choice.index)
+        end)
+      end,
+      attach_mappings = function(prompt_bufnr)
+        actions.select_default:replace(function()
+          choice = action_state.get_selected_entry()
+          if not choice then
+            utils.__warn_no_selection("builtin.ui_select")
+          end
+          actions.close(prompt_bufnr)
+        end)
+        return true
+      end,
+    })
+    :find()
+end
+
 internal.colorscheme = function(opts)
   local before_background = vim.o.background
   local before_color = api.nvim_exec2("colorscheme", { output = true }).output
@@ -1040,25 +1006,18 @@ internal.colorscheme = function(opts)
     table.insert(colors, 1, before_color)
   end
 
-  colors = vim.list_extend(
-    colors,
-    vim.tbl_filter(function(color)
-      return not vim.tbl_contains(colors, color)
-    end, vim.fn.getcompletion("", "color"))
-  )
+  vim.list_extend(colors, fn.getcompletion("", "color"))
 
   -- if lazy is available, extend the colors list with unloaded colorschemes
   local lazy = package.loaded["lazy.core.util"]
   if lazy and lazy.get_unloaded_rtp then
-    local paths = lazy.get_unloaded_rtp ""
-    local all_files = vim.fn.globpath(table.concat(paths, ","), "colors/*", 1, 1)
+    local paths = lazy.get_unloaded_rtp("")
+    local all_files = fn.globpath(table.concat(paths, ","), "colors/*", true, true)
     for _, f in ipairs(all_files) do
-      local color = vim.fn.fnamemodify(f, ":t:r")
-      if not vim.tbl_contains(colors, color) then
-        table.insert(colors, color)
-      end
+      table.insert(colors, fn.fnamemodify(f, ":t:r"))
     end
   end
+  colors = vim.list.unique(colors)
 
   if opts.ignore_builtins then
     -- stylua: ignore
@@ -1080,33 +1039,33 @@ internal.colorscheme = function(opts)
     local p = api.nvim_buf_get_name(bufnr)
 
     -- show current buffer content in previewer
-    previewer = previewers.new_buffer_previewer {
+    previewer = previewers.new_buffer_previewer({
       get_buffer_by_name = function()
         return p
       end,
       define_preview = function(self)
-        if vim.uv.fs_stat(p) then
+        if uv.fs_stat(p) then
           conf.buffer_previewer_maker(p, self.state.bufnr, { bufname = self.state.bufname })
         else
           local lines = api.nvim_buf_get_lines(bufnr, 0, -1, false)
           api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false, lines)
         end
       end,
-    }
+    })
   end
 
   local picker = pickers.new(opts, {
     prompt_title = "Change Colorscheme",
-    finder = finders.new_table {
+    finder = finders.new_table({
       results = colors,
-    },
+    }),
     sorter = conf.generic_sorter(opts),
     previewer = previewer,
     attach_mappings = function(prompt_bufnr)
       actions.select_default:replace(function()
         local selection = action_state.get_selected_entry()
         if selection == nil then
-          utils.__warn_no_selection "builtin.colorscheme"
+          utils.__warn_no_selection("builtin.colorscheme")
           return
         end
 
@@ -1120,7 +1079,7 @@ internal.colorscheme = function(opts)
       function()
         local selection = action_state.get_selected_entry()
         if selection == nil then
-          utils.__warn_no_selection "builtin.colorscheme"
+          utils.__warn_no_selection("builtin.colorscheme")
           return
         end
         if opts.enable_preview then
@@ -1128,27 +1087,24 @@ internal.colorscheme = function(opts)
         end
       end,
     },
-  })
-
-  if opts.enable_preview then
-    -- rewrite picker.close_windows. restore color if needed
-    local close_windows = picker.close_windows
-    picker.close_windows = function(status)
-      close_windows(status)
+    -- restore the previous colorscheme if the picker was closed without selecting one
+    on_close = function()
       if need_restore then
         vim.o.background = before_background
         vim.cmd.colorscheme(before_color)
       end
-    end
+    end,
+  })
 
+  if opts.enable_preview then
     -- rewrite picker.set_selection so that color schemes can be previewed when the current
     -- selection is shifted using the keyboard or if an item is clicked with the mouse
     local set_selection = picker.set_selection
-    picker.set_selection = function(self, row)
+    function picker:set_selection(row)
       set_selection(self, row)
       local selection = action_state.get_selected_entry()
       if selection == nil then
-        utils.__warn_no_selection "builtin.colorscheme"
+        utils.__warn_no_selection("builtin.colorscheme")
         return
       end
       if opts.enable_preview then
@@ -1163,13 +1119,13 @@ end
 ---@param opts telescope.builtin.marks.opts: options to pass to the picker
 internal.marks = function(opts)
   local local_marks = {
-    items = vim.fn.getmarklist(opts.bufnr),
+    items = fn.getmarklist(opts.bufnr),
     name_func = function(_, line)
       return api.nvim_buf_get_lines(opts.bufnr, line - 1, line, false)[1]
     end,
   }
   local global_marks = {
-    items = vim.fn.getmarklist(),
+    items = fn.getmarklist(),
     name_func = function(mark, _)
       -- get buffer name if it is opened, otherwise get file name
       return api.nvim_get_mark(mark, {})[4]
@@ -1179,7 +1135,7 @@ internal.marks = function(opts)
   local marks_others = {}
   local bufname = api.nvim_buf_get_name(opts.bufnr)
   local all_marks = {}
-  opts.mark_type = utils.if_nil(opts.mark_type, "all")
+  opts.mark_type = vim.nonnil(opts.mark_type, "all")
   if opts.mark_type == "all" then
     all_marks = { local_marks, global_marks }
   elseif opts.mark_type == "local" then
@@ -1200,25 +1156,25 @@ internal.marks = function(opts)
         line = line,
         lnum = lnum,
         col = col,
-        filename = utils.path_expand(v.file or bufname),
+        filename = utils.path_expand(v.file --[[@as string]] or bufname),
       }
       -- non alphanumeric marks goes to last
-      if mark:match "%w" then
+      if mark:match("%w") then
         table.insert(marks_table, row)
       else
         table.insert(marks_others, row)
       end
     end
   end
-  marks_table = vim.fn.extend(marks_table, marks_others)
+  vim.list_extend(marks_table, marks_others)
 
   pickers
     .new(opts, {
       prompt_title = "Marks",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = marks_table,
         entry_maker = opts.entry_maker or make_entry.gen_from_marks(opts),
-      },
+      }),
       previewer = conf.grep_previewer(opts),
       sorter = conf.generic_sorter(opts),
       push_cursor_on_edit = true,
@@ -1244,10 +1200,10 @@ internal.registers = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Registers",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = registers_table,
         entry_maker = opts.entry_maker or make_entry.gen_from_registers(opts),
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(_, map)
         actions.select_default:replace(actions.paste_register)
@@ -1261,9 +1217,9 @@ end
 
 ---@param opts telescope.builtin.keymaps.opts: options to pass to the picker
 internal.keymaps = function(opts)
-  opts.modes = utils.if_nil(opts.modes, { "n", "i", "c", "x" })
-  opts.show_plug = utils.if_nil(opts.show_plug, true)
-  opts.only_buf = utils.if_nil(opts.only_buf, false)
+  opts.modes = vim.nonnil(opts.modes, { "n", "i", "c", "x" })
+  opts.show_plug = vim.nonnil(opts.show_plug, true)
+  opts.only_buf = vim.nonnil(opts.only_buf, false)
 
   local keymap_encountered = {} -- used to make sure no duplicates are inserted into keymaps_table
   local keymaps_table = {}
@@ -1287,7 +1243,9 @@ internal.keymaps = function(opts)
     end
   end
 
-  for _, mode in pairs(opts.modes) do
+  for _, mode in
+    pairs(opts.modes --[[@as string[] ]])
+  do
     local global = api.nvim_get_keymap(mode)
     local buf_local = api.nvim_buf_get_keymap(0, mode)
     if not opts.only_buf then
@@ -1300,20 +1258,20 @@ internal.keymaps = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Key Maps",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = keymaps_table,
         entry_maker = opts.entry_maker or make_entry.gen_from_keymaps(opts),
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.keymaps"
+            utils.__warn_no_selection("builtin.keymaps")
             return
           end
 
-          api.nvim_feedkeys(api.nvim_replace_termcodes(selection.value.lhs, true, false, true), "t", true)
+          api.nvim_feedkeys(vim.keycode(selection.value.lhs), "t", true)
           return actions.close(prompt_bufnr)
         end)
         return true
@@ -1324,25 +1282,25 @@ end
 
 ---@param opts telescope.builtin.filetypes.opts: options to pass to the picker
 internal.filetypes = function(opts)
-  local filetypes = vim.fn.getcompletion("", "filetype")
+  local filetypes = fn.getcompletion("", "filetype")
 
   pickers
     .new(opts, {
       prompt_title = "Filetypes",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = filetypes,
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            print "[telescope] Nothing currently selected"
+            print("[telescope] Nothing currently selected")
             return
           end
 
           actions.close(prompt_bufnr)
-          vim.cmd("setfiletype " .. selection[1])
+          vim.cmd.setfiletype(selection[1])
         end)
         return true
       end,
@@ -1352,26 +1310,26 @@ end
 
 ---@param opts telescope.builtin.highlights.opts: options to pass to the picker
 internal.highlights = function(opts)
-  local highlights = vim.fn.getcompletion("", "highlight")
+  local highlights = fn.getcompletion("", "highlight")
 
   pickers
     .new(opts, {
       prompt_title = "Highlights",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = highlights,
         entry_maker = opts.entry_maker or make_entry.gen_from_highlights(opts),
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.highlights"
+            utils.__warn_no_selection("builtin.highlights")
             return
           end
 
           actions.close(prompt_bufnr)
-          vim.cmd("hi " .. selection.value)
+          vim.cmd.highlight(selection.value)
         end)
         return true
       end,
@@ -1382,17 +1340,17 @@ end
 
 ---@param opts telescope.builtin.autocommands.opts: options to pass to the picker
 internal.autocommands = function(opts)
-  local autocmds = api.nvim_get_autocmds {}
+  local autocmds = api.nvim_get_autocmds({})
   table.sort(autocmds, function(lhs, rhs)
     return lhs.event < rhs.event
   end)
   pickers
     .new(opts, {
       prompt_title = "autocommands",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = autocmds,
         entry_maker = opts.entry_maker or make_entry.gen_from_autocommands(opts),
-      },
+      }),
       previewer = previewers.autocommands.new(opts),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
@@ -1406,8 +1364,8 @@ internal.autocommands = function(opts)
           if vim.is_callable(cb) then
             if type(cb) ~= "string" then
               local f = type(cb) == "function" and cb or rawget(getmetatable(cb), "__call")
-              local info = debug.getinfo(f, "S")
-              local file = info.source:match "^@(.+)"
+              local info = debug.getinfo(f, "S") --[[@as debuglib.DebugInfo]]
+              local file = info.source:match("^@(.+)")
               local lnum = info.linedefined
               if file and (lnum or 0) > 0 then
                 selection.filename, selection.lnum, selection.col = file, lnum, 1
@@ -1416,13 +1374,15 @@ internal.autocommands = function(opts)
             end
           end
           local group_name = val.group_name ~= "<anonymous>" and val.group_name or ""
-          local output =
-            vim.fn.execute("verb autocmd " .. group_name .. " " .. val.event .. " " .. val.pattern, "silent")
-          for line in output:gmatch "[^\r\n]+" do
-            local source_file = line:match "Last set from (.*) line %d*$" or line:match "Last set from (.*)$"
+          local output = api.nvim_exec2(
+            "verb autocmd " .. group_name .. " " .. val.event .. " " .. val.pattern,
+            { output = true }
+          ).output
+          for line in output:gmatch("[^\r\n]+") do
+            local source_file = line:match("Last set from (.*) line %d*$") or line:match("Last set from (.*)$")
             if source_file and source_file ~= "Lua" then
               selection.filename = source_file
-              local source_lnum = line:match "line (%d*)$" or "1"
+              local source_lnum = line:match("line (%d*)$") or "1"
               selection.lnum = tonumber(source_lnum)
               selection.col = 1
               return false
@@ -1431,6 +1391,10 @@ internal.autocommands = function(opts)
           return true
         end, function()
           local selection = action_state.get_selected_entry()
+          if selection == nil then
+            utils.__warn_no_selection("builtin.autocommands")
+            return
+          end
           actions.close(prompt_bufnr)
           print("You selected autocmd: " .. vim.inspect(selection.value))
         end)
@@ -1443,28 +1407,28 @@ end
 
 ---@param opts telescope.builtin.spell_suggest.opts: options to pass to the picker
 internal.spell_suggest = function(opts)
-  local cursor_word = vim.fn.expand "<cword>"
-  local suggestions = vim.fn.spellsuggest(cursor_word)
+  local cursor_word = fn.expand("<cword>")
+  local suggestions = fn.spellsuggest(cursor_word)
 
   pickers
     .new(opts, {
       prompt_title = "Spelling Suggestions",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = suggestions,
-      },
+      }),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(prompt_bufnr)
         actions.select_default:replace(function()
           local selection = action_state.get_selected_entry()
           if selection == nil then
-            utils.__warn_no_selection "builtin.spell_suggest"
+            utils.__warn_no_selection("builtin.spell_suggest")
             return
           end
 
           action_state.get_current_picker(prompt_bufnr)._original_mode = "i"
           actions.close(prompt_bufnr)
-          vim.cmd('normal! "_ciw' .. selection[1])
-          vim.cmd "stopinsert"
+          vim.cmd.normal({ '"_ciw' .. selection[1], bang = true })
+          vim.cmd.stopinsert()
         end)
         return true
       end,
@@ -1475,7 +1439,7 @@ end
 ---@param opts telescope.builtin.tagstack.opts: options to pass to the picker
 internal.tagstack = function(opts)
   opts = opts or {}
-  local tagstack = vim.fn.gettagstack().items
+  local tagstack = fn.gettagstack().items
 
   local tags = {}
   for i = #tagstack, 1, -1 do
@@ -1483,8 +1447,8 @@ internal.tagstack = function(opts)
     tag.bufnr = tag.from[1]
     if api.nvim_buf_is_valid(tag.bufnr) then
       tags[#tags + 1] = tag
-      tag.filename = vim.fn.bufname(tag.bufnr)
-      tag.lnum = tag.from[2]
+      tag.filename = fn.bufname(tag.bufnr)
+      tag.lnum = tag.from[2] --[[@as integer]]
       tag.col = tag.from[3]
 
       tag.text = api.nvim_buf_get_lines(tag.bufnr, tag.lnum - 1, tag.lnum, false)[1] or ""
@@ -1502,10 +1466,10 @@ internal.tagstack = function(opts)
   pickers
     .new(opts, {
       prompt_title = "TagStack",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = tags,
         entry_maker = make_entry.gen_from_quickfix(opts),
-      },
+      }),
       previewer = conf.qflist_previewer(opts),
       sorter = conf.generic_sorter(opts),
     })
@@ -1515,7 +1479,7 @@ end
 ---@param opts telescope.builtin.jumplist.opts: options to pass to the picker
 internal.jumplist = function(opts)
   opts = opts or {}
-  local jumplist = vim.fn.getjumplist()[1]
+  local jumplist = fn.getjumplist()[1] --[[@as { bufnr: integer, lnum: integer, col: integer, text?: string }[] ]]
 
   -- reverse the list
   local sorted_jumplist = {}
@@ -1530,10 +1494,10 @@ internal.jumplist = function(opts)
   pickers
     .new(opts, {
       prompt_title = "Jumplist",
-      finder = finders.new_table {
+      finder = finders.new_table({
         results = sorted_jumplist,
         entry_maker = make_entry.gen_from_quickfix(opts),
-      },
+      }),
       previewer = conf.qflist_previewer(opts),
       sorter = conf.generic_sorter(opts),
     })

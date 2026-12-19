@@ -15,56 +15,58 @@
 --- local Layout = require "telescope.pickers.layout"
 ---
 --- require("telescope").setup {
----   create_layout = function(picker)
----     local function create_window(enter, width, height, row, col, title)
----       local bufnr = vim.api.nvim_create_buf(false, true)
----       local winid = vim.api.nvim_open_win(bufnr, enter, {
----         style = "minimal",
----         relative = "editor",
----         width = width,
----         height = height,
----         row = row,
----         col = col,
----         border = "single",
----         title = title,
----       })
+---   defaults = {
+---     create_layout = function(picker)
+---       local function create_window(enter, width, height, row, col, title)
+---         local bufnr = vim.api.nvim_create_buf(false, true)
+---         local winid = vim.api.nvim_open_win(bufnr, enter, {
+---           style = "minimal",
+---           relative = "editor",
+---           width = width,
+---           height = height,
+---           row = row,
+---           col = col,
+---           border = "single",
+---           title = title,
+---         })
 ---
----       vim.wo[winid].winhighlight = "Normal:Normal"
+---         vim.wo[winid].winhighlight = "Normal:Normal"
 ---
----       return Layout.Window {
----         bufnr = bufnr,
----         winid = winid,
----       }
----     end
+---         return Layout.Window {
+---           bufnr = bufnr,
+---           winid = winid,
+---         }
+---       end
 ---
----     local function destory_window(window)
----       if window then
----         if vim.api.nvim_win_is_valid(window.winid) then
----           vim.api.nvim_win_close(window.winid, true)
----         end
----         if vim.api.nvim_buf_is_valid(window.bufnr) then
----           vim.api.nvim_buf_delete(window.bufnr, { force = true })
+---       local function destroy_window(window)
+---         if window then
+---           if vim.api.nvim_win_is_valid(window.winid) then
+---             vim.api.nvim_win_close(window.winid, true)
+---           end
+---           if vim.api.nvim_buf_is_valid(window.bufnr) then
+---             vim.api.nvim_buf_delete(window.bufnr, { force = true })
+---           end
 ---         end
 ---       end
----     end
 ---
----     local layout = Layout {
----       picker = picker,
----       mount = function(self)
----         self.results = create_window(false, 40, 20, 0, 0, "Results")
----         self.preview = create_window(false, 40, 23, 0, 42, "Preview")
----         self.prompt = create_window(true, 40, 1, 22, 0, "Prompt")
----       end,
----       unmount = function(self)
----         destory_window(self.results)
----         destory_window(self.preview)
----         destory_window(self.prompt)
----       end,
----       update = function(self) end,
----     }
+---       local layout = Layout {
+---         picker = picker,
+---         mount = function(self)
+---           self.results = create_window(false, 40, 20, 0, 0, "Results")
+---           self.preview = create_window(false, 40, 23, 0, 42, "Preview")
+---           self.prompt = create_window(true, 40, 1, 22, 0, "Prompt")
+---         end,
+---         unmount = function(self)
+---           destroy_window(self.results)
+---           destroy_window(self.preview)
+---           destroy_window(self.prompt)
+---         end,
+---         update = function(self) end,
+---       }
 ---
----     return layout
----   end,
+---       return layout
+---     end,
+---   },
 --- }
 --- ```
 
@@ -78,8 +80,6 @@ end
 
 ---@nodoc
 ---@class TelescopeWindowBorder.config
----@field bufnr integer
----@field winid integer|nil
 ---@field change_title nil|function: (self: TelescopeWindowBorder, title: string, pos?: "NW"|"N"|"NE"|"SW"|"S"|"SE"):nil
 
 ---@param class TelescopeWindowBorder
@@ -97,9 +97,8 @@ local function init_border(class, config)
   return self
 end
 
+--- The border of a picker window
 ---@class TelescopeWindowBorder
----@field bufnr integer|nil
----@field winid integer|nil
 local Border = setmetatable({}, {
   __call = init_border,
   __name = "TelescopeWindowBorder",
@@ -107,6 +106,7 @@ local Border = setmetatable({}, {
 
 ---@param title string
 ---@param pos "NW"|"N"|"NE"|"SW"|"S"|"SE"|nil
+---@diagnostic disable-next-line: unused
 function Border:change_title(title, pos) end
 
 ---@nodoc
@@ -175,6 +175,7 @@ local Layout = setmetatable({
 
 --- Create the layout.
 --- This needs to ensure the required properties are populated.
+---@diagnostic disable-next-line: unused
 function Layout:mount() end
 
 --- Destroy the layout.
@@ -182,13 +183,15 @@ function Layout:mount() end
 ---  - deleting buffers
 ---  - closing windows
 ---  - clearing autocmds
+---@diagnostic disable-next-line: unused
 function Layout:unmount() end
 
 --- Refresh the layout.
 --- This is called when, for example, vim is resized.
+---@diagnostic disable-next-line: unused
 function Layout:update() end
 
 ---@alias TelescopeWindow.constructor fun(config: TelescopeWindow.config): TelescopeWindow
 ---@alias TelescopeLayout.constructor fun(config: TelescopeLayout.config): TelescopeLayout
 
-return Layout --[[@as TelescopeLayout.constructor|{ Window: TelescopeWindow.constructor }]]
+return Layout --[[@as telescope.pickers.layout.module]]

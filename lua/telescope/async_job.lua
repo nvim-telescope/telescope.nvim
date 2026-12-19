@@ -1,322 +1,161 @@
 local uv = vim.uv
 
-local Object = require "plenary.class"
-local log = require "plenary.log"
-
-local async = require "plenary.async"
-local channel = require("plenary.async").control.channel
-local utils = require "telescope.utils"
+local log = require("telescope.log")
+local utils = require("telescope.utils")
 
 local M = {}
 
+---@class telescope.AsyncJob
 local AsyncJob = {}
 AsyncJob.__index = AsyncJob
 
-function AsyncJob.new(opts)
-  local self = setmetatable({}, AsyncJob)
+--- Stop the process and its output pipe (if the process still runs, it gets SIGTERM).
+function AsyncJob:close()
+  if self.stdout then
+    self.stdout:close()
+  end
+  if not self.handle:is_closing() then
+    uv.process_kill(self.handle, "sigterm")
+  end
+  log.debug("[async_job] closed")
+end
 
-  self.command, self.uv_opts = M.convert_opts(opts)
-
-  self.stdin = opts.stdin or M.NullPipe()
-  self.stdout = opts.stdout or M.NullPipe()
-  self.stderr = opts.stderr or M.NullPipe()
-
-  if opts.cwd and opts.cwd ~= "" then
-    self.uv_opts.cwd = utils.path_expand(opts.cwd)
-    -- this is a "illegal" hack for windows. E.g. If the git command returns `/` rather than `\` as delimiter,
-    -- vim.fn.expand might just end up returning an empty string. Weird
-    -- Because empty string is not allowed in libuv the job will not spawn. Solution is we just set it to opts.cwd
-    if self.uv_opts.cwd == "" then
-      self.uv_opts.cwd = opts.cwd
+--- Start a process. Its stdin is empty and its stderr discarded; read its output through `stdout`, a
+--- `LinesPipe()`, which closes itself at the end of the output.
+---@param opts { command: string, args: string[]?, cwd: string?, env: table?, stdout: telescope.async_job.Pipe? }
+M.spawn = function(opts)
+  local command = assert(opts.command, "`command` is required")
+  -- `executable()` can't be called from a libuv callback; let `uv.spawn` fail then
+  if vim.npcall(vim.fn.executable, command) == 0 then
+    error(debug.traceback(command .. ": Executable not found"))
+  end
+  local env -- `{ "NAME=value", ... }` from `{ NAME = value }` (and "NAME=value" list items)
+  if opts.env then
+    env = {}
+    for k, v in pairs(opts.env) do
+      if type(k) == "number" then
+        env[#env + 1] = v
+      elseif type(k) == "string" then
+        env[#env + 1] = k .. "=" .. tostring(v)
+      end
     end
   end
 
-  self.uv_opts.stdio = {
-    self.stdin.handle,
-    self.stdout.handle,
-    self.stderr.handle,
-  }
-
-  return self
-end
-
-function AsyncJob:_for_each_pipe(f, ...)
-  for _, pipe in ipairs { self.stdin, self.stdout, self.stderr } do
-    f(pipe, ...)
-  end
-end
-
-function AsyncJob:close(force)
-  if force == nil then
-    force = true
-  end
-
-  self:_for_each_pipe(function(p)
-    p:close(force)
+  local self = setmetatable({ stdout = opts.stdout }, AsyncJob)
+  self.handle, self.pid = uv.spawn(command, {
+    args = opts.args,
+    cwd = opts.cwd and opts.cwd ~= "" and utils.path_expand(opts.cwd) or nil,
+    env = env,
+    stdio = { nil, self.stdout and self.stdout.handle, nil },
+  }, function()
+    self.handle:close()
   end)
-
-  uv.process_kill(self.handle, "sigterm")
-
-  log.debug "[async_job] closed"
-end
-
-M.spawn = function(opts)
-  local self = AsyncJob.new(opts)
-  self.handle, self.pid = uv.spawn(
-    self.command,
-    self.uv_opts,
-    async.void(function()
-      self:close(false)
-      if not self.handle:is_closing() then
-        self.handle:close()
-      end
-    end)
-  )
-
   if not self.handle then
-    error(debug.traceback("Failed to spawn process: " .. vim.inspect(self)))
+    if self.stdout then
+      self.stdout:close()
+    end
+    error(debug.traceback("Failed to spawn process: " .. vim.inspect(opts)))
   end
-
   return self
 end
 
----@class uv_pipe_t
---- A pipe handle from libuv
----@field read_start function: Start reading
----@field read_stop function: Stop reading
----@field close function: Close the handle
----@field is_closing function: Whether handle is currently closing
----@field is_active function: Whether the handle is currently reading
+---@class telescope.async_job.Pipe
+---@field handle uv.uv_pipe_t libuv pipe
+---@field package reading boolean? a read is pending
+---@field package ready boolean? `err` and `data` hold a chunk not yet returned by `read()`
+---@field package err string?
+---@field package data string?
+---@field package wake fun()? resumes the current reader
+local Pipe = {}
+Pipe.__index = Pipe
 
----@class BasePipe
----@field super Object: Always available
----@field handle uv_pipe_t: A pipe handle
----@field extend function: Extend
-local BasePipe = Object:extend()
-
-function BasePipe:new()
-  self.eof_tx, self.eof_rx = channel.oneshot()
+--- Pipe for reading process output line by line (see `Pipe:iter()`)
+---@return telescope.async_job.Pipe
+function M.LinesPipe()
+  return setmetatable({ handle = uv.new_pipe(false) }, Pipe)
 end
 
-function BasePipe:close(force)
-  if force == nil then
-    force = true
-  end
-
-  assert(self.handle, "Must have a pipe to close. Otherwise it's weird!")
-
-  if self.handle:is_closing() then
-    return
-  end
-
-  -- If we're not forcing the stop, allow waiting for eof
-  -- This ensures that we don't end up with weird race conditions
-  if not force then
-    self.eof_rx()
-  end
-
-  self.handle:read_stop()
+function Pipe:close()
   if not self.handle:is_closing() then
     self.handle:close()
   end
-
-  self._closed = true
 end
 
----@class LinesPipe : BasePipe
-local LinesPipe = BasePipe:extend()
-
-function LinesPipe:new()
-  LinesPipe.super.new(self)
-  self.handle = uv.new_pipe(false)
-end
-
-function LinesPipe:read()
-  local read_tx, read_rx = channel.oneshot()
-
-  self.handle:read_start(function(err, data)
-    assert(not err, err)
-    self.handle:read_stop()
-
-    read_tx(data)
-    if data == nil then
-      self.eof_tx()
-    end
-  end)
-
-  return read_rx()
-end
-
-function LinesPipe:iter(schedule, opts)
-  schedule = utils.if_nil(schedule, true)
-  local split_char = utils.if_nil(opts and opts.split_char, "\n")
-
-  local text = nil
-  local index = nil
-
-  local get_next_text = function(previous)
-    index = nil
-
-    local read = self:read()
-    if previous == nil and read == nil then
-      return
-    end
-
-    read = string.gsub(read or "", "\r", "")
-    return (previous or "") .. read
-  end
-
-  local function next_value()
-    if schedule then
-      async.util.scheduler()
-    end
-
-    if text == nil or (text == "" and index == nil) then
-      return nil
-    end
-
-    local start = index
-    index = string.find(text, split_char, index, true)
-
-    if index == nil then
-      text = get_next_text(string.sub(text, start or 1))
-      return next_value()
-    end
-
-    index = index + 1
-
-    return string.sub(text, start or 1, index - 2)
-  end
-
-  text = get_next_text()
-
-  return function()
-    return next_value()
-  end
-end
-
----@class NullPipe : BasePipe
-local NullPipe = BasePipe:extend()
-
-function NullPipe:new()
-  NullPipe.super.new(self)
-  self.start = function() end
-  self.read_start = function() end
-  self.close = function() end
-
-  -- This always has eof tx done, so can just call it now
-  self.eof_tx()
-end
-
----@class ChunkPipe : BasePipe
-local ChunkPipe = BasePipe:extend()
-
-function ChunkPipe:new()
-  ChunkPipe.super.new(self)
-  self.handle = uv.new_pipe(false)
-end
-
-function ChunkPipe:read()
-  local read_tx, read_rx = channel.oneshot()
-
-  self.handle:read_start(function(err, data)
-    assert(not err, err)
-    self.handle:read_stop()
-
-    read_tx(data)
-    if data == nil then
-      self.eof_tx()
-    end
-  end)
-
-  return read_rx()
-end
-
-function ChunkPipe:iter()
-  return function()
-    if self._closed then
-      return nil
-    end
-
-    return self:read()
-  end
-end
-
----@class ErrorPipe : BasePipe
-local ErrorPipe = BasePipe:extend()
-
-function ErrorPipe:new()
-  ErrorPipe.super.new(self)
-  self.handle = uv.new_pipe(false)
-end
-
-function ErrorPipe:start()
-  self.handle:read_start(function(err, data)
-    if not err and not data then
-      return
-    end
-
-    self.handle:read_stop()
-    self.handle:close()
-
-    error(string.format("Err: %s, Data: '%s'", err, data))
-  end)
-end
-
-M.NullPipe = NullPipe
-M.LinesPipe = LinesPipe
-M.ChunkPipe = ChunkPipe
-M.ErrorPipe = ErrorPipe
-
-M.convert_opts = function(o)
-  if not o then
-    error(debug.traceback "Options are required for Job:new")
-  end
-
-  local command = o.command
-  if not command then
-    if o[1] then
-      command = o[1]
-    else
-      error(debug.traceback "'command' is required for Job:new")
-    end
-  elseif o[1] then
-    error(debug.traceback "Cannot pass both 'command' and array args")
-  end
-
-  local args = o.args
-  if not args then
-    if #o > 1 then
-      args = { select(2, unpack(o)) }
-    end
-  end
-
-  local ok, is_exe = pcall(vim.fn.executable, command)
-  if not o.skip_validation and ok and 1 ~= is_exe then
-    error(debug.traceback(command .. ": Executable not found"))
-  end
-
-  local obj = {}
-
-  obj.args = args
-
-  if o.env then
-    if type(o.env) ~= "table" then
-      error(debug.traceback "'env' has to be a table")
-    end
-
-    local transform = {}
-    for k, v in pairs(o.env) do
-      if type(k) == "number" then
-        table.insert(transform, v)
-      elseif type(k) == "string" then
-        table.insert(transform, k .. "=" .. tostring(v))
+--- The next chunk of output, or nil at the end of the output (the pipe is closed then). Waits inside
+--- a `vim.async` task and resumes from the main loop, where the API can be used. The chunk is kept in
+--- the pipe until it is returned, so a read whose task is closed loses nothing: the next read gets it.
+---@async
+function Pipe:read()
+  if not self.ready then
+    vim.async.await(1, function(wake)
+      self.wake = wake -- the reader of a closed task never wakes: wake the current one
+      if self.reading then
+        return
       end
+      self.reading = true
+      self.handle:read_start(function(err, data)
+        self.handle:read_stop()
+        if err or data == nil then
+          self:close()
+        end
+        vim.schedule(function()
+          self.reading, self.ready, self.err, self.data = false, true, err, data
+          self.wake()
+        end)
+      end)
+    end)
+  end
+  self.ready = false
+  if self.err then
+    error(self.err)
+  end
+  return self.data
+end
+
+--- Iterate over the lines of the output, without line endings and `\r` (split at `opts.split_char`,
+--- one character, default "\n"). Yields to the main loop once per chunk read (`read()`), so the
+--- consumer may use the API. If the consumer's task is closed while it waits, a later call (from
+--- another task) continues where it stopped.
+---@param opts? { split_char: string? }
+---@return fun(): string?
+function Pipe:iter(opts)
+  local split_char = opts and opts.split_char or "\n"
+  local text, pos, eof = "", 1, false
+
+  -- no loop: a loop here, inside the consumer's loop over the lines, keeps LuaJIT from compiling
+  -- the consumer's loop well; the next chunk is read with a tail call instead
+  ---@async
+  local function next_line()
+    local found = string.find(text, split_char, pos, true)
+    if found then
+      local line = string.sub(text, pos, found - 1)
+      pos = found + 1 -- `split_char` is one character
+      return line
     end
-    obj.env = transform
+    if eof then
+      if pos > #text then
+        return nil
+      end
+      -- the last line has no line ending
+      local line = string.sub(text, pos)
+      pos = #text + 1
+      return line
+    end
+
+    local chunk = self:read()
+    if chunk == nil then
+      eof = true
+    else
+      -- `gsub` tries the pattern at every byte; most tools print no `\r` at all
+      if string.find(chunk, "\r", 1, true) then
+        chunk = string.gsub(chunk, "\r", "")
+      end
+      text, pos = string.sub(text, pos) .. chunk, 1
+    end
+    return next_line()
   end
 
-  return command, obj
+  return next_line
 end
 
 return M

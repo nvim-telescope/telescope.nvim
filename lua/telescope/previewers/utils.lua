@@ -1,105 +1,52 @@
 local api = vim.api
 
-local ts_utils = require "telescope.utils"
-local strings = require "plenary.strings"
+local utils = require("telescope.utils")
 local conf = require("telescope.config").values
 
-local Job = require "plenary.job"
-local Path = require "plenary.path"
+local M = {}
 
-local utils = {}
-
-local detect_from_shebang = function(p)
-  local s = p:readbyterange(0, 256)
-  if s then
-    local lines = ts_utils.split_lines(s)
-    return vim.filetype.match { contents = lines }
-  end
-end
-
-local parse_modeline = function(tail)
-  if tail:find "vim:" then
-    return tail:match ".*:ft=([^: ]*):.*$" or ""
-  end
-end
-
-local detect_from_modeline = function(p)
-  local s = p:readbyterange(-256, 256)
-  if s then
-    local lines = ts_utils.split_lines(s)
-    local idx = lines[#lines] ~= "" and #lines or #lines - 1
-    if idx >= 1 then
-      return parse_modeline(lines[idx])
-    end
-  end
-end
-
-utils.filetype_detect = function(filepath)
-  if type(filepath) ~= string then
-    filepath = tostring(filepath)
-  end
-
-  local match = vim.filetype.match { filename = filepath }
-  if match and match ~= "" then
-    return match
-  end
-
-  local p = Path:new(filepath)
-  if p and p:is_file() then
-    match = detect_from_shebang(p)
-    if match and match ~= "" then
-      return match
-    end
-
-    match = detect_from_modeline(p)
-    if match and match ~= "" then
-      return match
-    end
-  end
+M.filetype_detect = function(filepath)
+  return vim.filetype.match({ filename = filepath })
 end
 
 -- API helper functions for buffer previewer
 --- Job maker for buffer previewer
-utils.job_maker = function(cmd, bufnr, opts)
+M.job_maker = function(cmd, bufnr, opts)
   opts = opts or {}
   opts.mode = opts.mode or "insert"
   -- bufname and value are optional
   -- if passed, they will be use as the cache key
   -- if any of them are missing, cache will be skipped
   if opts.bufname ~= opts.value or not opts.bufname or not opts.value then
-    local command = table.remove(cmd, 1)
-    local writer = (function()
-      if opts.writer ~= nil then
-        local wcommand = table.remove(opts.writer, 1)
-        return Job:new {
-          command = wcommand,
-          args = opts.writer,
-          env = opts.env,
-          cwd = opts.cwd,
-        }
-      end
-    end)()
-
-    Job:new({
-      command = command,
-      args = cmd,
-      env = opts.env,
-      cwd = opts.cwd,
-      writer = writer,
-      on_exit = vim.schedule_wrap(function(j)
+    -- `env` is added to the environment (`vim.system` default)
+    vim.system(
+      cmd,
+      { cwd = opts.cwd, env = opts.env },
+      vim.schedule_wrap(function(result)
         if not api.nvim_buf_is_valid(bufnr) then
           return
         end
+        local stdout = result.stdout
+        -- remove overstrike (`X\bX` bold, `_\bX` underline), e.g. from `man`
+        if stdout:find("\b", 1, true) then
+          stdout = stdout:gsub("[^\128-\191][\128-\191]*\b", "")
+        end
+        if stdout:find("\r", 1, true) then
+          stdout = stdout:gsub("\r", "")
+        end
+        -- set as a string (split by Nvim, without a trailing empty line)
         if opts.mode == "append" then
-          api.nvim_buf_set_lines(bufnr, -1, -1, false, j:result())
+          if stdout ~= "" then
+            api.nvim_buf_set_lines(bufnr, -1, -1, false, stdout)
+          end
         elseif opts.mode == "insert" then
-          api.nvim_buf_set_lines(bufnr, 0, -1, false, j:result())
+          api.nvim_buf_set_lines(bufnr, 0, -1, false, stdout)
         end
         if opts.callback then
-          opts.callback(bufnr, j:result())
+          opts.callback(bufnr)
         end
-      end),
-    }):start()
+      end)
+    )
   else
     if opts.callback then
       opts.callback(bufnr)
@@ -112,54 +59,36 @@ local function has_filetype(ft)
 end
 
 --- Attach default highlighter which will choose between regex and ts
-utils.highlighter = function(bufnr, ft, opts)
-  opts = ts_utils.if_nil(opts, {})
-  opts.preview = ts_utils.if_nil(opts.preview, {})
-  opts.preview.treesitter = (function()
-    if type(opts.preview) == "table" and opts.preview.treesitter then
-      return opts.preview.treesitter
-    end
-    if type(conf.preview) == "table" and conf.preview.treesitter then
-      return conf.preview.treesitter
-    end
-    if type(conf.preview) == "boolean" then
-      return conf.preview
-    end
-    -- We should never get here
-    return false
-  end)()
-
-  if type(opts.preview.treesitter) == "boolean" then
-    local temp = { enable = opts.preview.treesitter }
-    opts.preview.treesitter = temp
+M.highlighter = function(bufnr, ft, opts)
+  local preview = opts and opts.preview
+  -- `false` is a valid value, so no `a and b or c` chain
+  local treesitter ---@type boolean|table
+  if type(preview) == "table" and preview.treesitter ~= nil then
+    treesitter = preview.treesitter
+  elseif type(conf.preview) == "table" and conf.preview.treesitter ~= nil then
+    treesitter = conf.preview.treesitter
+  else
+    treesitter = conf.preview == true
+  end
+  if type(treesitter) == "boolean" then
+    treesitter = { enable = treesitter }
   end
 
-  local ts_highlighting = (function()
-    if type(opts.preview.treesitter.enable) == "table" then
-      if vim.tbl_contains(opts.preview.treesitter.enable, ft) then
-        return true
-      end
-      return false
-    end
-
-    if vim.tbl_contains(ts_utils.if_nil(opts.preview.treesitter.disable, {}), ft) then
-      return false
-    end
-
-    return opts.preview.treesitter.enable == nil or opts.preview.treesitter.enable == true
-  end)()
-
-  local ts_success
-  if ts_highlighting then
-    ts_success = utils.ts_highlighter(bufnr, ft)
+  local ts_highlighting
+  if type(treesitter.enable) == "table" then
+    ts_highlighting = vim.tbl_contains(treesitter.enable, ft)
+  else
+    ts_highlighting = not vim.tbl_contains(treesitter.disable or {}, ft)
+      and (treesitter.enable == nil or treesitter.enable == true)
   end
-  if not ts_highlighting or ts_success == false then
-    utils.regex_highlighter(bufnr, ft)
+
+  if not ts_highlighting or M.ts_highlighter(bufnr, ft) == false then
+    M.regex_highlighter(bufnr, ft)
   end
 end
 
 --- Attach regex highlighter
-utils.regex_highlighter = function(bufnr, ft)
+M.regex_highlighter = function(bufnr, ft)
   if has_filetype(ft) then
     return pcall(api.nvim_set_option_value, "syntax", ft, { buf = bufnr })
   end
@@ -167,7 +96,7 @@ utils.regex_highlighter = function(bufnr, ft)
 end
 
 -- Attach ts highlighter
-utils.ts_highlighter = function(bufnr, ft)
+M.ts_highlighter = function(bufnr, ft)
   if has_filetype(ft) then
     local lang = vim.treesitter.language.get_lang(ft)
     if lang and vim.treesitter.language.add(lang) then
@@ -177,19 +106,14 @@ utils.ts_highlighter = function(bufnr, ft)
   return false
 end
 
-utils.set_preview_message = function(bufnr, winid, message, fillchar)
-  fillchar = ts_utils.if_nil(fillchar, "╱")
+M.set_preview_message = function(bufnr, winid, message, fillchar)
+  fillchar = vim.nonnil(fillchar, "╱")
   local height = api.nvim_win_get_height(winid)
   local width = api.nvim_win_get_width(winid)
-  api.nvim_buf_set_lines(
-    bufnr,
-    0,
-    -1,
-    false,
-    ts_utils.repeated_table(height, table.concat(ts_utils.repeated_table(width, fillchar), ""))
-  )
-  local anon_ns = api.nvim_create_namespace ""
-  local padding = table.concat(ts_utils.repeated_table(#message + 4, " "), "")
+  api.nvim_buf_set_lines(bufnr, 0, -1, false, utils.repeated_table(height, string.rep(fillchar, width)))
+  local ns = api.nvim_create_namespace("telescope_preview_message")
+  api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
+  local padding = string.rep(" ", #message + 4)
   local formatted_message = "  " .. message .. "  "
   -- Populate lines table based on height
   local lines = {}
@@ -204,13 +128,13 @@ utils.set_preview_message = function(bufnr, winid, message, fillchar)
       end
     end
   end
-  api.nvim_buf_set_extmark(bufnr, anon_ns, 0, 0, { end_line = height, hl_group = "TelescopePreviewMessageFillchar" })
-  local col = math.floor((width - strings.strdisplaywidth(formatted_message)) / 2)
+  api.nvim_buf_set_extmark(bufnr, ns, 0, 0, { end_line = height, hl_group = "TelescopePreviewMessageFillchar" })
+  local col = math.floor((width - vim.fn.strdisplaywidth(formatted_message)) / 2)
   for i, line in ipairs(lines) do
     local line_pos = math.floor(height / 2) - 2 + i
     api.nvim_buf_set_extmark(
       bufnr,
-      anon_ns,
+      ns,
       math.max(line_pos, 0),
       0,
       { virt_text = { { line, "TelescopePreviewMessage" } }, virt_text_pos = "overlay", virt_text_win_col = col }
@@ -224,7 +148,7 @@ end
 --- info.
 ---@param mime_type string
 ---@return boolean
-utils.binary_mime_type = function(mime_type)
+M.binary_mime_type = function(mime_type)
   local type_, subtype = unpack(vim.split(mime_type, "/"))
   if vim.tbl_contains({ "text", "inode" }, type_) then
     return false
@@ -245,7 +169,7 @@ local CHECK_TIME_INTERVAL = 200
 ---@param s string file content to split into lines
 ---@param opts {start_time: number, preview: { timeout: number }, file_encoding: string?}
 ---@return string[]?
-function utils.timed_split_lines(s, opts)
+function M.timed_split_lines(s, opts)
   local lines = {}
   local line_start = 1
   local timeout = opts.preview.timeout or math.huge
@@ -281,4 +205,4 @@ function utils.timed_split_lines(s, opts)
   return lines
 end
 
-return utils
+return M

@@ -1,15 +1,14 @@
----@alias TextDocumentFunction fun(client: lsp.Client): lsp.TextDocumentPositionParams
+---@alias TextDocumentFunction fun(client: vim.lsp.Client, bufnr: integer): lsp.TextDocumentPositionParams
 
 local api = vim.api
 local lsp = vim.lsp
 
-local channel = require("plenary.async.control").channel
-local actions = require "telescope.actions"
+local actions = require("telescope.actions")
 local conf = require("telescope.config").values
-local finders = require "telescope.finders"
-local make_entry = require "telescope.make_entry"
-local pickers = require "telescope.pickers"
-local utils = require "telescope.utils"
+local finders = require("telescope.finders")
+local make_entry = require("telescope.make_entry")
+local pickers = require("telescope.pickers")
+local utils = require("telescope.utils")
 
 local M = {}
 
@@ -29,7 +28,7 @@ local function call_hierarchy(opts, method, title, direction, item)
       local ch_item = ch_call[direction]
       for _, rng in pairs(ch_call.fromRanges) do
         table.insert(locations, {
-          filename = vim.uri_to_fname(ch_item.uri),
+          filename = vim.uri.to_fname(ch_item.uri),
           text = ch_item.name,
           lnum = rng.start.line + 1,
           col = rng.start.character + 1,
@@ -40,10 +39,10 @@ local function call_hierarchy(opts, method, title, direction, item)
     pickers
       .new(opts, {
         prompt_title = title,
-        finder = finders.new_table {
+        finder = finders.new_table({
           results = locations,
           entry_maker = opts.entry_maker or make_entry.gen_from_quickfix(opts),
-        },
+        }),
         previewer = conf.qflist_previewer(opts),
         sorter = conf.generic_sorter(opts),
         push_cursor_on_edit = true,
@@ -72,8 +71,8 @@ local function pick_call_hierarchy_item(call_hierarchy_items)
   return call_hierarchy_items[choice]
 end
 
----@param win number|nil: Window handler
----@param extra lsp.TextDocumentPositionParams|nil: Extra fields in params
+---@param win integer|nil: Window handler
+---@param extra table|nil: Extra fields in params
 ---@return lsp.TextDocumentPositionParams|TextDocumentFunction: Params to send to the server
 local function client_position_params(win, extra)
   win = win or api.nvim_get_current_win()
@@ -142,7 +141,7 @@ end
 ---@param opts table
 ---@return vim.quickfix.entry[]
 local function filter_file_ignore_patterns(items, opts)
-  local file_ignore_patterns = utils.if_nil(opts.file_ignore_patterns, conf.file_ignore_patterns)
+  local file_ignore_patterns = vim.nonnil(opts.file_ignore_patterns, conf.file_ignore_patterns)
   file_ignore_patterns = file_ignore_patterns or {}
   if vim.tbl_isempty(file_ignore_patterns) then
     return items
@@ -150,7 +149,7 @@ local function filter_file_ignore_patterns(items, opts)
 
   return vim.tbl_filter(function(item)
     for _, patt in ipairs(file_ignore_patterns) do
-      if string.match(item.filename, patt) then
+      if item.filename and string.match(item.filename, patt) then
         return false
       end
     end
@@ -161,10 +160,10 @@ end
 ---@param action telescope.lsp.list_or_jump_action
 ---@param title string prompt title
 ---@param funname string: name of the calling function
----@param params lsp.TextDocumentPositionParams|(fun(client: lsp.Client, bufnr: integer): table?)
+---@param params lsp.TextDocumentPositionParams|(fun(client: vim.lsp.Client, bufnr: integer): table?)
 ---@param opts table
 local function list_or_jump(action, title, funname, params, opts)
-  opts.reuse_win = utils.if_nil(opts.reuse_win, false)
+  opts.reuse_win = vim.nonnil(opts.reuse_win, false)
   opts.curr_filepath = api.nvim_buf_get_name(opts.bufnr)
 
   lsp.buf_request_all(opts.bufnr, action, params, function(results_per_client)
@@ -177,7 +176,9 @@ local function list_or_jump(action, title, funname, params, opts)
       if error then
         errors[client_id] = error
       else
-        if result ~= nil then
+        -- skip the results of a client that stopped after the request (its encoding is unknown)
+        local client = result ~= nil and lsp.get_client_by_id(client_id)
+        if client then
           local locations = {}
 
           if not vim.islist(result) then
@@ -186,7 +187,7 @@ local function list_or_jump(action, title, funname, params, opts)
             vim.list_extend(locations, result)
           end
 
-          local offset_encoding = lsp.get_client_by_id(client_id).offset_encoding
+          local offset_encoding = client.offset_encoding
 
           if not vim.tbl_isempty(result) then
             first_encoding = offset_encoding
@@ -227,19 +228,23 @@ local function list_or_jump(action, title, funname, params, opts)
         end
 
         if cmd then
-          vim.cmd(string.format("%s %s", cmd, item.filename))
+          utils.edit_file(cmd, item.filename)
         end
       end
 
-      lsp.util.show_document(item.user_data, first_encoding, { reuse_win = opts.reuse_win })
+      lsp.util.show_document(
+        item.user_data,
+        first_encoding --[[@as "utf-8"|"utf-16"|"utf-32"]],
+        { reuse_win = opts.reuse_win }
+      )
     else
       pickers
         .new(opts, {
           prompt_title = title,
-          finder = finders.new_table {
+          finder = finders.new_table({
             results = items,
             entry_maker = opts.entry_maker or make_entry.gen_from_quickfix(opts),
-          },
+          }),
           previewer = conf.qflist_previewer(opts),
           sorter = conf.generic_sorter(opts),
           push_cursor_on_edit = true,
@@ -252,9 +257,9 @@ end
 
 ---@param opts telescope.builtin.lsp_references.opts: options to pass to the picker (default: false)
 M.references = function(opts)
-  opts.include_current_line = utils.if_nil(opts.include_current_line, false)
+  opts.include_current_line = vim.nonnil(opts.include_current_line, false)
   local params = client_position_params(opts.winnr, {
-    context = { includeDeclaration = utils.if_nil(opts.include_declaration, true) },
+    context = { includeDeclaration = vim.nonnil(opts.include_declaration, true) },
   })
   return list_or_jump("textDocument/references", "LSP References", "builtin.lsp_references", params, opts)
 end
@@ -294,7 +299,7 @@ local symbols_sorter = function(symbols)
   local filename_to_bufnr = {}
   for _, symbol in ipairs(symbols) do
     if filename_to_bufnr[symbol.filename] == nil then
-      filename_to_bufnr[symbol.filename] = vim.uri_to_bufnr(vim.uri_from_fname(symbol.filename))
+      filename_to_bufnr[symbol.filename] = vim.fn.bufadd(symbol.filename)
     end
     symbol.bufnr = filename_to_bufnr[symbol.filename]
   end
@@ -332,16 +337,8 @@ M.document_symbols = function(opts)
       return
     end
 
-    local locations
     local client = assert(lsp.get_client_by_id(ctx.client_id))
-    locations = lsp.util.symbols_to_items(result or {}, opts.bufnr, client.offset_encoding) or {}
-
-    locations = utils.filter_symbols(locations, opts, symbols_sorter)
-    if vim.tbl_isempty(locations) then
-      -- error message already printed in `utils.filter_symbols`
-      return
-    end
-
+    local locations = lsp.util.symbols_to_items(result or {}, opts.bufnr, client.offset_encoding) or {}
     if vim.tbl_isempty(locations) then
       utils.notify("builtin.lsp_document_symbols", {
         msg = "No document_symbol locations found",
@@ -350,19 +347,25 @@ M.document_symbols = function(opts)
       return
     end
 
+    locations = utils.filter_symbols(locations, opts, symbols_sorter)
+    if vim.tbl_isempty(locations) then
+      -- error message already printed in `utils.filter_symbols`
+      return
+    end
+
     opts.path_display = { "hidden" }
     pickers
       .new(opts, {
         prompt_title = "LSP Document Symbols",
-        finder = finders.new_table {
+        finder = finders.new_table({
           results = locations,
           entry_maker = opts.entry_maker or make_entry.gen_from_lsp_symbols(opts),
-        },
+        }),
         previewer = conf.qflist_previewer(opts),
-        sorter = conf.prefilter_sorter {
+        sorter = conf.prefilter_sorter({
           tag = "symbol_type",
           sorter = conf.generic_sorter(opts),
-        },
+        }),
         push_cursor_on_edit = true,
         push_tagstack_on_edit = true,
       })
@@ -379,16 +382,8 @@ M.workspace_symbols = function(opts)
       return
     end
 
-    local locations
     local client = assert(lsp.get_client_by_id(ctx.client_id))
-    locations = lsp.util.symbols_to_items(server_result or {}, opts.bufnr, client.offset_encoding) or {}
-
-    locations = utils.filter_symbols(locations, opts, symbols_sorter)
-    if vim.tbl_isempty(locations) then
-      -- error message already printed in `utils.filter_symbols`
-      return
-    end
-
+    local locations = lsp.util.symbols_to_items(server_result or {}, opts.bufnr, client.offset_encoding) or {}
     if vim.tbl_isempty(locations) then
       utils.notify("builtin.lsp_workspace_symbols", {
         msg = "No results from workspace/symbol. Maybe try a different query: "
@@ -398,20 +393,24 @@ M.workspace_symbols = function(opts)
       return
     end
 
-    opts.ignore_filename = utils.if_nil(opts.ignore_filename, false)
+    locations = utils.filter_symbols(locations, opts, symbols_sorter)
+    if vim.tbl_isempty(locations) then
+      -- error message already printed in `utils.filter_symbols`
+      return
+    end
 
     pickers
       .new(opts, {
         prompt_title = "LSP Workspace Symbols",
-        finder = finders.new_table {
+        finder = finders.new_table({
           results = locations,
           entry_maker = opts.entry_maker or make_entry.gen_from_lsp_symbols(opts),
-        },
+        }),
         previewer = conf.qflist_previewer(opts),
-        sorter = conf.prefilter_sorter {
+        sorter = conf.prefilter_sorter({
           tag = "symbol_type",
           sorter = conf.generic_sorter(opts),
-        },
+        }),
       })
       :find()
   end)
@@ -420,12 +419,13 @@ end
 local function get_workspace_symbols_requester(bufnr, opts)
   local cancel = function() end
 
+  ---@async
   return function(prompt)
-    local tx, rx = channel.oneshot()
     cancel()
-    cancel = lsp.buf_request_all(bufnr, "workspace/symbol", { query = prompt }, tx)
-
-    local results = rx() ---@type table<integer, {error: lsp.ResponseError?, result: lsp.WorkspaceSymbol?}>
+    ---@type table<integer, {error: lsp.ResponseError?, result: lsp.WorkspaceSymbol?}>
+    local results = vim.async.await(1, function(callback)
+      cancel = lsp.buf_request_all(bufnr, "workspace/symbol", { query = prompt }, callback)
+    end)
     local locations = {} ---@type vim.quickfix.entry[]
 
     for client_id, client_res in pairs(results) do
@@ -433,7 +433,8 @@ local function get_workspace_symbols_requester(bufnr, opts)
         utils.notify("lsp.workspace_symbols", { msg = client_res.error.message, level = "ERROR" })
       elseif client_res.result ~= nil then
         local client = assert(lsp.get_client_by_id(client_id))
-        vim.list_extend(locations, lsp.util.symbols_to_items(client_res.result, bufnr, client.offset_encoding))
+        local result = client_res.result --[[@as lsp.SymbolInformation[]|lsp.WorkspaceSymbol[] ]]
+        vim.list_extend(locations, lsp.util.symbols_to_items(result, bufnr, client.offset_encoding))
       end
     end
 
@@ -449,10 +450,10 @@ M.dynamic_workspace_symbols = function(opts)
   pickers
     .new(opts, {
       prompt_title = "LSP Dynamic Workspace Symbols",
-      finder = finders.new_dynamic {
+      finder = finders.new_dynamic({
         entry_maker = opts.entry_maker or make_entry.gen_from_lsp_symbols(opts),
         fn = get_workspace_symbols_requester(opts.bufnr, opts),
-      },
+      }),
       previewer = conf.qflist_previewer(opts),
       sorter = conf.generic_sorter(opts),
       attach_mappings = function(_, map)
@@ -464,7 +465,7 @@ M.dynamic_workspace_symbols = function(opts)
 end
 
 local function check_capabilities(method, bufnr)
-  local clients = lsp.get_clients { bufnr = bufnr }
+  local clients = lsp.get_clients({ bufnr = bufnr })
 
   for _, client in pairs(clients) do
     if client:supports_method(method, bufnr) then

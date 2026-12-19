@@ -7,21 +7,15 @@ This file is still WIP, so expect some changes if you're trying to consume these
 This will provide standard mechanism for accessing information from an entry.
 
 --============================================================================= ]]
-local utils = require "telescope.utils"
+local utils = require("telescope.utils")
 
 local from_entry = {}
 
 function from_entry.path(entry, validate, escape)
-  escape = utils.if_nil(escape, true)
-  local path = entry.path
+  escape = vim.nonnil(escape, true)
+  local path = entry.path or entry.filename or entry.value
   if path == nil then
-    path = entry.filename
-  end
-  if path == nil then
-    path = entry.value
-  end
-  if path == nil then
-    require("telescope.log").error(string.format("Invalid Entry: '%s'", vim.inspect(entry)))
+    utils.notify("from_entry.path", { msg = ("Invalid entry: '%s'"):format(vim.inspect(entry)), level = "ERROR" })
     return
   end
 

@@ -1,28 +1,28 @@
 local api = vim.api
 
 local conf = require("telescope.config").values
-local utils = require "telescope.utils"
-local Path = require "plenary.path"
-local from_entry = require "telescope.from_entry"
-local Previewer = require "telescope.previewers.previewer"
-local putil = require "telescope.previewers.utils"
+local utils = require("telescope.utils")
+local from_entry = require("telescope.from_entry")
+local Previewer = require("telescope.previewers.previewer")
+local putil = require("telescope.previewers.utils")
 
 local defaulter = utils.make_default_callable
 
-local previewers = {}
+local M = {}
 
 -- TODO: Should play with these some more, ty @clason
 local bat_options = { "--style=plain", "--color=always", "--paging=always" }
-local has_less = (vim.fn.executable "less" == 1) and conf.use_less
+local has_less = (vim.fn.executable("less") == 1) and conf.use_less
 
 local get_file_stat = function(filename)
   return vim.uv.fs_stat(utils.path_expand(filename)) or {}
 end
 
 local list_dir = (function()
-  if vim.fn.has "win32" == 1 then
+  if utils.iswin then
     return function(dirname)
-      return { "cmd.exe", "/c", "dir", utils.path_expand(dirname) }
+      -- cmd.exe treats `/` as an option prefix
+      return { "cmd.exe", "/c", "dir", (utils.path_expand(dirname):gsub("/", "\\")) }
     end
   else
     return function(dirname)
@@ -54,12 +54,12 @@ local bat_maker = function(filename, lnum, start, finish)
     end
   end
 
-  return utils.flatten {
+  return utils.flatten({
     command,
     bat_options,
     "--",
     utils.path_expand(filename),
-  }
+  })
 end
 
 local cat_maker = function(filename, _, start, _)
@@ -67,7 +67,7 @@ local cat_maker = function(filename, _, start, _)
     return list_dir(filename)
   end
 
-  if 1 == vim.fn.executable "file" then
+  if 1 == vim.fn.executable("file") then
     local mime_type = utils.get_os_command_output({ "file", "--mime-type", "-b", filename })[1]
     if putil.binary_mime_type(mime_type) then
       return { "echo", "Binary file found. These files cannot be displayed!" }
@@ -91,20 +91,20 @@ end
 
 local get_maker = function(opts)
   local maker = opts.maker
-  if not maker and 1 == vim.fn.executable "bat" then
+  if not maker and 1 == vim.fn.executable("bat") then
     maker = bat_maker
-  elseif not maker and 1 == vim.fn.executable "cat" then
+  elseif not maker and 1 == vim.fn.executable("cat") then
     maker = cat_maker
   end
 
   if not maker then
-    error "Needs maker"
+    error("Needs maker")
   end
 
   return maker
 end
 
-previewers.new_termopen_previewer = function(opts)
+M.new_termopen_previewer = function(opts)
   opts = opts or {}
 
   assert(opts.get_command, "get_command is a required function")
@@ -160,7 +160,7 @@ previewers.new_termopen_previewer = function(opts)
   function opts.setup(self)
     local state = {}
     if opt_setup then
-      state = vim.tbl_deep_extend("force", state, opt_setup(self))
+      state = vim.tbl_deep_extend("force", state, opt_setup(self)) --[[@as table]]
     end
     return state
   end
@@ -217,7 +217,7 @@ previewers.new_termopen_previewer = function(opts)
 
   if not opts.send_input then
     function opts.send_input(self, input)
-      local termcode = api.nvim_replace_termcodes(input, true, false, true)
+      local termcode = vim.keycode(input)
 
       local term_id = get_term_id(self)
       if term_id then
@@ -225,7 +225,7 @@ previewers.new_termopen_previewer = function(opts)
           return
         end
 
-        vim.fn.chansend(term_id, termcode)
+        api.nvim_chan_send(term_id, termcode)
       end
     end
   end
@@ -246,16 +246,15 @@ previewers.new_termopen_previewer = function(opts)
   return Previewer:new(opts)
 end
 
-previewers.cat = defaulter(function(opts)
+M.cat = defaulter(function(opts)
   opts = opts or {}
 
   local maker = get_maker(opts)
-  local cwd = opts.cwd or vim.uv.cwd()
 
-  return previewers.new_termopen_previewer {
+  return M.new_termopen_previewer({
     title = "File Preview",
     dyn_title = function(_, entry)
-      return Path:new(from_entry.path(entry, false, false)):normalize(cwd)
+      return vim.fs.normalize(from_entry.path(entry, false, false))
     end,
 
     get_command = function(entry)
@@ -266,19 +265,18 @@ previewers.cat = defaulter(function(opts)
 
       return maker(p)
     end,
-  }
+  })
 end, {})
 
-previewers.vimgrep = defaulter(function(opts)
+M.vimgrep = defaulter(function(opts)
   opts = opts or {}
 
   local maker = get_maker(opts)
-  local cwd = opts.cwd or vim.uv.cwd()
 
-  return previewers.new_termopen_previewer {
+  return M.new_termopen_previewer({
     title = "Grep Preview",
     dyn_title = function(_, entry)
-      return Path:new(from_entry.path(entry, false, false)):normalize(cwd)
+      return vim.fs.normalize(from_entry.path(entry, false, false))
     end,
 
     get_command = function(entry, status)
@@ -296,24 +294,23 @@ previewers.vimgrep = defaulter(function(opts)
       local lnum = entry.lnum or 0
 
       local context = math.floor(height / 2)
-      local start = math.max(0, lnum - context)
+      local start = math.max(0, lnum - context) --[[@as integer]]
       local finish = lnum + context
 
       return maker(p, lnum, start, finish)
     end,
-  }
+  })
 end, {})
 
-previewers.qflist = defaulter(function(opts)
+M.qflist = defaulter(function(opts)
   opts = opts or {}
 
   local maker = get_maker(opts)
-  local cwd = opts.cwd or vim.uv.cwd()
 
-  return previewers.new_termopen_previewer {
+  return M.new_termopen_previewer({
     title = "Grep Preview",
     dyn_title = function(_, entry)
-      return Path:new(from_entry.path(entry, false, false)):normalize(cwd)
+      return vim.fs.normalize(from_entry.path(entry, false, false))
     end,
 
     get_command = function(entry, status)
@@ -338,7 +335,7 @@ previewers.qflist = defaulter(function(opts)
 
       return maker(p, lnum, start, finish)
     end,
-  }
+  })
 end, {})
 
-return previewers
+return M

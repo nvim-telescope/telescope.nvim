@@ -1,9 +1,5 @@
 local health = vim.health
 
-local extension_module = require "telescope._extensions"
-local extension_info = require("telescope").extensions
-local is_win = vim.api.nvim_call_function("has", { "win32" }) == 1
-
 local optional_dependencies = {
   {
     finder_name = "live-grep",
@@ -28,53 +24,34 @@ local optional_dependencies = {
   },
 }
 
-local required_plugins = {
-  { lib = "plenary", optional = false },
-}
-
 local check_binary_installed = function(package)
   local binaries = package.binaries or { package.name }
   for _, binary in ipairs(binaries) do
-    local found = vim.fn.executable(binary) == 1
-    if not found and is_win then
-      binary = binary .. ".exe"
-      found = vim.fn.executable(binary) == 1
-    end
-    if found then
-      local handle = io.popen(binary .. " --version")
-      local binary_version = handle:read "*a"
-      handle:close()
-      return true, binary_version
+    if vim.fn.executable(binary) == 1 then
+      return true, vim.system({ binary, "--version" }):wait().stdout
     end
   end
-end
-
-local function lualib_installed(lib_name)
-  local res, _ = pcall(require, lib_name)
-  return res
 end
 
 local M = {}
 
 M.check = function()
-  -- Required lua libs
-  health.start "Checking for required plugins"
-  for _, plugin in ipairs(required_plugins) do
-    if lualib_installed(plugin.lib) then
-      health.ok(plugin.lib .. " installed.")
-    else
-      local lib_not_installed = plugin.lib .. " not found."
-      if plugin.optional then
-        health.warn(("%s %s"):format(lib_not_installed, plugin.info))
-      else
-        health.error(lib_not_installed)
-      end
-    end
+  health.start("Checking Neovim version")
+  if vim.fn.has("nvim-0.13") == 1 then
+    health.ok(("Nvim %s"):format(tostring(vim.version())))
+  else
+    health.error(("Nvim %s: telescope requires Nvim 0.13 or later"):format(tostring(vim.version())))
+    return
+  end
+  if jit then
+    health.ok(("Built with %s"):format(jit.version))
+  else
+    health.warn("Not built with LuaJIT: sorting and filtering will be much slower", "Use a build with LuaJIT")
   end
 
   -- external dependencies
   -- TODO: only perform checks if user has enabled dependency in their config
-  health.start "Checking external dependencies"
+  health.start("Checking external dependencies")
 
   for _, opt_dep in pairs(optional_dependencies) do
     for _, package in ipairs(opt_dep.package) do
@@ -92,18 +69,18 @@ M.check = function()
           )
         end
       else
-        local eol = version:find "\n"
-        local ver = eol and version:sub(0, eol - 1) or "(unknown version)"
+        local ver = version and version:match("^(.-)\n") or "(unknown version)"
         health.ok(("%s: found %s"):format(package.name, ver))
       end
     end
   end
 
   -- Extensions
-  health.start "===== Installed extensions ====="
+  health.start("===== Installed extensions =====")
 
+  local extension_module = require("telescope._extensions")
   local installed = {}
-  for extension_name, _ in pairs(extension_info) do
+  for extension_name, _ in pairs(require("telescope").extensions) do
     installed[#installed + 1] = extension_name
   end
   table.sort(installed)
@@ -115,7 +92,7 @@ M.check = function()
     if extension_healthcheck then
       extension_healthcheck()
     else
-      health.info "No healthcheck provided"
+      health.info("No healthcheck provided")
     end
   end
 end

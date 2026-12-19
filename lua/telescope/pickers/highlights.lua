@@ -1,15 +1,15 @@
 local api = vim.api
 local hl = vim.hl
-local log = require "telescope.log"
+local log = require("telescope.log")
 local conf = require("telescope.config").values
-local utils = require "telescope.utils"
 
-local highlights = {}
+local M = {}
 
-local ns_telescope_selection = api.nvim_create_namespace "telescope_selection"
-local ns_telescope_multiselection = api.nvim_create_namespace "telescope_multiselection"
-local ns_telescope_entry = api.nvim_create_namespace "telescope_entry"
+local ns_telescope_selection = api.nvim_create_namespace("telescope_selection")
+local ns_telescope_multiselection = api.nvim_create_namespace("telescope_multiselection")
+local ns_telescope_entry = api.nvim_create_namespace("telescope_entry")
 
+---@class telescope.pickers.Highlighter
 local Highlighter = {}
 Highlighter.__index = Highlighter
 
@@ -26,23 +26,24 @@ function Highlighter:hi_display(row, prefix, display_highlights)
     return
   end
 
-  local results_bufnr = assert(self.picker.results_bufnr, "Must have a results bufnr")
+  local results_bufnr = self.picker.results_bufnr
 
   api.nvim_buf_clear_namespace(results_bufnr, ns_telescope_entry, row, row + 1)
   local len_prefix = #prefix
 
   for _, hl_block in ipairs(display_highlights) do
-    hl.range(
-      results_bufnr,
-      ns_telescope_entry,
-      hl_block[2],
-      { row, len_prefix + hl_block[1][1] },
-      { row, len_prefix + hl_block[1][2] }
-    )
+    -- extmark instead of `vim.hl.range()`, which is much slower (runs for every displayed row)
+    api.nvim_buf_set_extmark(results_bufnr, ns_telescope_entry, row, len_prefix + hl_block[1][1], {
+      end_col = len_prefix + hl_block[1][2],
+      hl_group = hl_block[2],
+      priority = hl.priorities.user,
+      strict = false,
+    })
   end
 end
 
-function Highlighter:clear_display()
+--- Clear the entry highlights (of rows `first` to `last` - 1, default: all).
+function Highlighter:clear_display(first, last)
   if
     not self
     or not self.picker
@@ -52,7 +53,7 @@ function Highlighter:clear_display()
     return
   end
 
-  api.nvim_buf_clear_namespace(self.picker.results_bufnr, ns_telescope_entry, 0, -1)
+  api.nvim_buf_clear_namespace(self.picker.results_bufnr, ns_telescope_entry, first or 0, last or -1)
 end
 
 function Highlighter:hi_sorter(row, prompt, display)
@@ -61,13 +62,13 @@ function Highlighter:hi_sorter(row, prompt, display)
     return
   end
 
-  local results_bufnr = assert(self.picker.results_bufnr, "Must have a results bufnr")
+  local results_bufnr = picker.results_bufnr
   picker:highlight_one_row(results_bufnr, prompt, display, row)
 end
 
 function Highlighter:hi_selection(row, caret)
-  caret = utils.if_nil(caret, "")
-  local results_bufnr = assert(self.picker.results_bufnr, "Must have a results bufnr")
+  caret = vim.nonnil(caret, "")
+  local results_bufnr = self.picker.results_bufnr
 
   api.nvim_buf_clear_namespace(results_bufnr, ns_telescope_selection, 0, -1)
   hl.range(results_bufnr, ns_telescope_selection, "TelescopeSelectionCaret", { row, 0 }, { row, #caret })
@@ -81,14 +82,16 @@ function Highlighter:hi_selection(row, caret)
   )
 end
 
+---@param row integer
+---@param is_selected any
 function Highlighter:hi_multiselect(row, is_selected)
-  local results_bufnr = assert(self.picker.results_bufnr, "Must have a results bufnr")
+  local results_bufnr = self.picker.results_bufnr
 
   if is_selected then
     hl.range(results_bufnr, ns_telescope_multiselection, "TelescopeMultiSelection", { row, 0 }, { row, -1 })
     if self.picker.multi_icon then
       local line = api.nvim_buf_get_lines(results_bufnr, row, row + 1, false)[1]
-      local pos = line:find(self.picker.multi_icon)
+      local pos = line and line:find(self.picker.multi_icon)
       if pos and pos <= math.max(#self.picker.selection_caret, #self.picker.entry_prefix) then
         hl.range(
           results_bufnr,
@@ -118,8 +121,8 @@ function Highlighter:hi_multiselect(row, is_selected)
   end
 end
 
-highlights.new = function(...)
+M.new = function(...)
   return Highlighter:new(...)
 end
 
-return highlights
+return M
