@@ -580,7 +580,23 @@ files.tags = function(opts)
     })
     return
   end
-  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_ctags(opts))
+  -- with 'tagrelative', relative file names are relative to the directory of their tags file; the files are
+  -- read with one `cat`, so this is only possible if they are all in the same directory
+  local tags_dir
+  if vim.o.tagrelative then
+    for _, ctags_file in ipairs(tagfiles) do
+      local dir = vim.fs.normalize(vim.fs.dirname(vim.fs.abspath(ctags_file)))
+      if tags_dir and dir ~= tags_dir then
+        tags_dir = nil
+        break
+      end
+      tags_dir = dir
+    end
+    if tags_dir == vim.fs.normalize(vim.uv.cwd() or "") then
+      tags_dir = nil
+    end
+  end
+  opts.entry_maker = vim.nonnil(opts.entry_maker, make_entry.gen_from_ctags(opts, tags_dir))
 
   pickers
     .new(opts, {

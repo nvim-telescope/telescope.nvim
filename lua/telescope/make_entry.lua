@@ -1008,7 +1008,8 @@ function make_entry.gen_from_vimoptions(opts)
   end
 end
 
-function make_entry.gen_from_ctags(opts)
+-- `tags_dir`: directory of the tags files, if file names are relative to it ('tagrelative')
+function make_entry.gen_from_ctags(opts, tags_dir)
   opts = opts or {}
 
   local show_kind = vim.nonnil(opts.show_kind, true)
@@ -1082,6 +1083,7 @@ function make_entry.gen_from_ctags(opts)
   end
 
   local current_file_cache = {}
+  local resolved_cache = {}
   return function(line)
     if line == "" or line:sub(1, 1) == "!" then
       return nil
@@ -1097,6 +1099,14 @@ function make_entry.gen_from_ctags(opts)
     local kind = string.match(extension_fields or "", "kind:(%S+)")
 
     file = utils.normalize_sep(file)
+    if tags_dir and not utils.is_absolute(file) then
+      local resolved = resolved_cache[file]
+      if not resolved then
+        resolved = utils.make_relative(fs.normalize(fs.joinpath(tags_dir, file)), cwd)
+        resolved_cache[file] = resolved
+      end
+      file = resolved
+    end
 
     if opts.only_current_file then
       if current_file_cache[file] == nil then
