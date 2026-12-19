@@ -180,8 +180,9 @@ action_set.edit = function(prompt_bufnr, command)
     -- prevents restarting lsp server
     if api.nvim_buf_get_name(0) ~= filename or command ~= "edit" then
       -- no normalization: `:edit` resolves the name itself, and `vim.fs.normalize()` would mangle URIs
-      -- and expand a leading `~` (e.g. in Office lock files `~$doc.docx`)
-      pcall(edit_file, command, filename)
+      -- and expand a leading `~` (e.g. in Office lock files `~$doc.docx`). A file under the cwd is
+      -- opened by its relative name, so that the buffer name (`%f`, `:ls`) is relative, as with `:edit`.
+      pcall(edit_file, command, utils.make_relative(filename))
     end
   end
 

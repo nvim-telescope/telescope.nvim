@@ -45,14 +45,15 @@ describe("builtin.find_files", function()
     )
   end)
 
-  it("finds pickers.lua", function()
+  it("opens pickers.lua with a name relative to the cwd", function()
     eq(
-      "pickers.lua",
+      "lua/telescope/pickers.lua",
       exec_lua(function()
         local h = require("tests.picker_helpers")
         local picker = h.picker("find_files")
         h.type(picker, "pickers.lua")
-        return h.select(picker)
+        h.select(picker)
+        return vim.fn.bufname()
       end)
     )
   end)
